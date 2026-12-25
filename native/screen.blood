@@ -1,0 +1,79 @@
+/// Plain X11 windows for mpv to draw into. Only windows made here are ever touched:
+/// Xlib ends the program when a request names a window that is gone.
+namespace bvnative
+
+/// XSetWindowAttributes on 64-bit Linux, 112 bytes.
+@repr(C)
+priv struct WindowLook {
+    background_pixmap: u64 = 0, background_pixel: u64 = 0, border_pixmap: u64 = 0, border_pixel: u64 = 0
+    bit_gravity: i32 = 0, win_gravity: i32 = 0, backing_store: i32 = 0, pad: i32 = 0
+    backing_planes: u64 = 0, backing_pixel: u64 = 0
+    save_under: i32 = 0, pad2: i32 = 0, event_mask: i64 = 0, do_not_propagate_mask: i64 = 0
+    override_redirect: i32 = 0, pad3: i32 = 0, colormap: u64 = 0, cursor: u64 = 0
+}
+
+pub shareable extern service XSys {
+    priv fn open_display(name: Option<std.ffi.CStr>) -> u64 = "XOpenDisplay"
+    priv fn close_display(d: u64) -> i32 = "XCloseDisplay"
+    priv fn root(d: u64) -> u64 = "XDefaultRootWindow"
+    priv fn create(d: u64, parent: u64, x: i32, y: i32, w: u32, h: u32, border: u32, depth: i32, class: u32, visual: u64, mask: u64, look: WindowLook) -> u64 = "XCreateWindow"
+    priv fn map(d: u64, w: u64) -> i32 = "XMapWindow"
+    priv fn lower(d: u64, w: u64) -> i32 = "XLowerWindow"
+    priv fn raise(d: u64, w: u64) -> i32 = "XRaiseWindow"
+    priv fn move_window(d: u64, w: u64, x: i32, y: i32) -> i32 = "XMoveWindow"
+    priv fn flush(d: u64) -> i32 = "XFlush"
+    priv fn sync(d: u64, discard: i32) -> i32 = "XSync"
+    priv fn make_region(d: u64, rects: u64, count: i32) -> u64 = "XFixesCreateRegion"
+    priv fn shape(d: u64, w: u64, kind: i32, x: i32, y: i32, area: u64) = "XFixesSetWindowShapeRegion"
+    priv fn drop_region(d: u64, area: u64) = "XFixesDestroyRegion"
+}
+
+/// No X11 display could be opened.
+@derive(Eq, Show)
+pub struct NoDisplay { code: i32 = 3 }
+
+pub struct Screen { priv display: u64 }
+
+priv const LOOK_MASK: u64 = 514 // CWBackPixel | CWOverrideRedirect
+priv const SHAPE_INPUT: i32 = 2
+
+pub fn Screen.open() -> Screen needs { XSys } fails { NoDisplay } {
+    let display = XSys.open_display(.None)
+    if display == 0 { fail NoDisplay {} }
+    Screen { display }
+}
+
+priv fn Screen.make(s: Screen, parent: u64, x: i32, y: i32, w: u32, h: u32) -> u64 needs { XSys } {
+    XSys.create(s.display, parent, x, y, w, h, 0, 0, 1, 0, LOOK_MASK, WindowLook { override_redirect: 1 })
+}
+
+/// A black window no window manager touches. `bottom` puts it under everything and lets clicks through.
+pub fn Screen.cover(s: Screen, x: i32, y: i32, w: u32, h: u32, bottom: bool) -> u64 needs { XSys } {
+    let win = s.make(XSys.root(s.display), x, y, w, h)
+    if bottom {
+        let none = XSys.make_region(s.display, 0, 0)
+        XSys.shape(s.display, win, SHAPE_INPUT, 0, 0, none)
+        XSys.drop_region(s.display, none)
+        let _ = XSys.lower(s.display, win)
+    }
+    let _ = XSys.map(s.display, win)
+    if !bottom { let _ = XSys.raise(s.display, win) }
+    let _ = XSys.sync(s.display, 0)
+    win
+}
+
+/// A window inside `parent`, cut off at its edges.
+pub fn Screen.child(s: Screen, parent: u64, x: i32, y: i32, w: u32, h: u32) -> u64 needs { XSys } {
+    let win = s.make(parent, x, y, w, h)
+    let _ = XSys.map(s.display, win)
+    let _ = XSys.sync(s.display, 0)
+    win
+}
+
+/// Takes effect at the next `flush`.
+pub fn Screen.move_to(s: Screen, win: u64, x: i32, y: i32) needs { XSys } { let _ = XSys.move_window(s.display, win, x, y) }
+
+pub fn Screen.flush(s: Screen) needs { XSys } { let _ = XSys.flush(s.display) }
+
+/// Closing the connection removes every window made through it.
+pub fn Screen.close(move s: Screen) needs { XSys } { let _ = XSys.close_display(s.display) }

@@ -1,0 +1,296 @@
+/// Makes smaller copies of 4K clips for the side screens.
+namespace bvid
+
+/// Messages go to stderr, and `--plain` drops the symbol.
+priv const MARK_OK: str = "✅"
+priv const MARK_WARN: str = "⚠️"
+priv const MARK_BAD: str = "❌"
+
+/// The clips worth a copy, and the suffix each is stored under, in any letter case.
+priv const VIDEO_SUFFIXES: [str; 3] = [".mp4", ".mov", ".mkv"]
+
+/// Leave at least this much room for everything else on the disk.
+priv const MIN_FREE: u64 = 20000000000
+
+/// A copy waits at most this long for a running player to finish before it looks again.
+priv const LOCK_POLL_MS: i64 = 2000
+
+/// Copies live in `$XDG_CACHE_HOME/bvid/copies`, or `~/.cache/bvid/copies`.
+pub fn run_copies(roots: [str], dry_run: bool, limit: u64, plain: bool) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, bvnative.LockSys } {
+    let cache = std.sys.cache_dir()
+    let copies_dir = match cache {
+        .Some(dir) => "$dir/bvid/copies"
+        .None => ""
+    }
+    if copies_dir.is_empty() {
+        say(plain, MARK_BAD, "no cache directory: set HOME or XDG_CACHE_HOME")
+        return 3
+    }
+    if !dry_run {
+        let ready = try { std.sys.Fs.make_dir_all(copies_dir)?; true } catch { std.sys.IoError { path, .. } => { say(plain, MARK_BAD, "cannot make $path"); false } }
+        if !ready { return 3 }
+    }
+
+    // Every clip under every root. Links are left alone: the library owns the real files.
+    let files: Vec<str> = Vec.new()
+    let failed: u64 = 0
+    for root in roots {
+        let found = try { std.sys.Fs.lstat(root)? } catch { std.sys.IoError { .. } => { say(plain, MARK_BAD, "cannot read $root"); failed += 1; continue } }
+        if found.kind is .Dir {
+            collect(root, mut files, plain)
+        } else if found.kind is .File {
+            if is_video(leaf(root)) { files.push(root.clone()) }
+        } else {
+            say(plain, MARK_WARN, "not a file or folder: $root")
+        }
+    }
+    if files.is_empty() { say(plain, MARK_WARN, "no video files found") }
+
+    let lock = lock_path()
+    let clips: u64 = 0
+    let made: u64 = 0
+    let fresh: u64 = 0
+    let small: u64 = 0
+    let planned: u64 = 0
+    let estimate: u64 = 0
+    let limit_hit: bool = false
+    for path in files {
+        let used: u64 = if dry_run { planned } else { made }
+        if limit > 0 && used >= limit {
+            limit_hit = true
+            break
+        }
+        clips += 1
+        let st = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => { say(plain, MARK_BAD, "cannot read $path"); failed += 1; continue } }
+        let target = "$copies_dir/${bvcore.copy_name(path, st.len, st.modified.ns)}"
+        let probed = probe(path, plain)
+        let .Some(info) = probed else { failed += 1; continue }
+        if !bvcore.needs_copy(info) {
+            small += 1
+            continue
+        }
+        let is_fresh = std.sys.Fs.exists(target) ?? false
+        if is_fresh {
+            fresh += 1
+            continue
+        }
+        if dry_run {
+            planned += 1
+            estimate += estimate_bytes(info)
+            continue
+        }
+        let free = free_bytes(copies_dir)
+        if free is .Some(bytes) {
+            if bytes < MIN_FREE {
+                say(plain, MARK_BAD, "only ${bytes / 1000000000} GB free; need 20 GB")
+                return 1
+            }
+        }
+        wait_for_lock(lock, plain)
+        if copy_one(path, target, info, plain) { made += 1 } else { failed += 1 }
+    }
+
+    if limit_hit { say(plain, MARK_WARN, "stopped at the limit of $limit copies") }
+    if dry_run {
+        say(plain, MARK_OK, "dry run: $planned to copy, $fresh already fresh, $small need no copy, $failed failed, $clips clips, about ${estimate / 1000000} MB")
+    } else {
+        say(plain, MARK_OK, "$made copies made, $fresh already fresh, $small need no copy, $failed failed, $clips clips")
+    }
+    if failed > 0 { 1 } else { 0 }
+}
+
+/// The lock the player and the saver hold while a video runs.
+priv fn lock_path() -> str needs { std.sys.Env } {
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if runtime.is_empty() { "${std.sys.temp_dir()}/bvid/playing.lock" } else { "$runtime/bvid/playing.lock" }
+}
+
+/// Prints one message unless `--plain`.
+priv fn say(plain: bool, mark: str, text: str) needs { std.sys.Stdio } {
+    if plain { std.sys.Stdio.eprintln(text) } else { std.sys.Stdio.eprintln("$mark $text") }
+}
+
+/// After the last separator: the name at the end of a path.
+priv fn leaf(path: str) -> str {
+    let cut: u64 = 0
+    let i: u64 = 0
+    while i < path.len() {
+        if path.byte(i) == 47u8 { cut = i + 1 }
+        i += 1
+    }
+    path[cut..path.len()].clone()
+}
+
+/// True for `.mp4`, `.mov` and `.mkv` in any letter case.
+priv fn is_video(name: str) -> bool {
+    let lower = std.text.lower(name)
+    for suffix in VIDEO_SUFFIXES {
+        if lower.ends_with(suffix) && lower.len() > suffix.len() { return true }
+    }
+    false
+}
+
+/// Adds every clip under `dir`, in name order, skipping links and other odd entries.
+priv fn collect(dir: str, mut out: Vec<str>, plain: bool) needs { std.sys.Fs, std.sys.Stdio } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { path, .. } => { say(plain, MARK_WARN, "cannot read $path"); return } }
+    for entry in entries {
+        let path = "$dir/${entry.name}"
+        let st = std.sys.Fs.lstat(path) ?? continue
+        if st.kind is .Dir {
+            collect(path, mut out, plain)
+        } else if st.kind is .File {
+            if is_video(entry.name) { out.push(path) }
+        }
+    }
+}
+
+/// The running environment, so tests can point the tools at fake scripts in a TempDir.
+priv fn child_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = Vec.new()
+    for pair in std.sys.Env.vars() { out.push("${pair.0}=${pair.1}") }
+    out
+}
+
+/// Finds a tool on the active `PATH`, so a test's fake scripts stand in for the real ones.
+/// A tool that cannot be found is left bare, and the spawn searches the caller's own `PATH`.
+priv fn tool(name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    std.sys.which(name, std.sys.WhichMode.AllowScripts) ?? name.clone()
+}
+
+/// Runs `cmd` once, with its output captured. A program that cannot start is `None`.
+priv fn exec(cmd: std.sys.Command) -> Option<std.sys.Output> needs { std.sys.Process } {
+    (try std.sys.Process.run_status(cmd)).ok()
+}
+
+priv fn succeeded(out: std.sys.Output) -> bool {
+    match out.status {
+        .Code { code } => code == 0
+        _ => false
+    }
+}
+
+/// The first non-empty line of a tool's error output, or `""`.
+priv fn first_line(text: str) -> str {
+    for line in text.lines() {
+        let t = line.trim()
+        if !t.is_empty() { return t }
+    }
+    ""
+}
+
+/// Reads one clip's geometry. A refusal to read it is a `None` with its reason printed.
+priv fn probe(path: str, plain: bool) -> Option<bvcore.Probe> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let cmd = std.sys.command(tool("ffprobe"))
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-select_streams")
+    std.sys.arg(mut cmd, "v:0")
+    std.sys.arg(mut cmd, "-show_entries")
+    std.sys.arg(mut cmd, "stream=width,height,pix_fmt,avg_frame_rate:stream_side_data=rotation:format=duration")
+    std.sys.arg(mut cmd, "-of")
+    std.sys.arg(mut cmd, "json")
+    std.sys.arg(mut cmd, path.clone())
+    cmd.env = .Some(child_env())
+    std.sys.timeout(mut cmd, 10000000000u64)
+    let got = exec(cmd)
+    let .Some(out) = got else {
+        say(plain, MARK_BAD, "$path: cannot run ffprobe")
+        return .None
+    }
+    if !succeeded(out) {
+        let why = first_line(out.stderr)
+        if why.is_empty() { say(plain, MARK_BAD, "$path: ffprobe failed") } else { say(plain, MARK_BAD, "$path: $why") }
+        return .None
+    }
+    let parsed = try bvcore.parse_probe(out.stdout)
+    match parsed {
+        .Ok(info) => .Some(info)
+        .Err(_) => {
+            say(plain, MARK_BAD, "$path: unreadable probe")
+            .None
+        }
+    }
+}
+
+/// The bytes a copy should take: bitrate times duration, ignoring container overhead.
+priv fn estimate_bytes(info: bvcore.Probe) -> u64 {
+    let size = bvcore.copy_size(info)
+    bvcore.copy_bitrate(size, info.fps_milli) * info.duration_ms / 8000u64
+}
+
+/// Free bytes on the disk holding `dir`, or `None` when `df` cannot answer.
+priv fn free_bytes(dir: str) -> Option<u64> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let cmd = std.sys.command(tool("df"))
+    std.sys.arg(mut cmd, "-B1")
+    std.sys.arg(mut cmd, "--output=avail")
+    std.sys.arg(mut cmd, dir.clone())
+    cmd.env = .Some(child_env())
+    std.sys.timeout(mut cmd, 5000000000u64)
+    let got = exec(cmd)
+    let .Some(out) = got else { return .None }
+    if !succeeded(out) { return .None }
+    first_number(out.stdout)
+}
+
+/// The first whole number in `text`, which skips `df`'s header line.
+priv fn first_number(text: str) -> Option<u64> {
+    for line in text.lines() {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let n: Option<u64> = try std.num.parse_u64(t)
+        if n is .Some(v) { return .Some(v) }
+    }
+    .None
+}
+
+/// Blocks until nothing plays, checking every two seconds.
+priv fn wait_for_lock(lock: str, plain: bool) needs { bvnative.LockSys, std.sys.Clock, std.sys.Stdio } {
+    let noted = false
+    loop {
+        if bvnative.Lock.is_free(lock) { break }
+        if !noted {
+            say(plain, MARK_WARN, "waiting for a video to finish")
+            noted = true
+        }
+        std.sys.Clock.sleep(std.time.millis(LOCK_POLL_MS))
+    }
+}
+
+/// Removes a file that may not be there.
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Encodes one clip into `target` through a `.part` file, so a failure leaves no copy.
+priv fn copy_one(src: str, target: str, info: bvcore.Probe, plain: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let part = "$target.part"
+    remove_quiet(part)
+    // `nice -n 19 ionice -c 3 ffmpeg ...`, so copies never crowd out a playing video.
+    let cmd = std.sys.command(tool("nice"))
+    std.sys.arg(mut cmd, "-n")
+    std.sys.arg(mut cmd, "19")
+    std.sys.arg(mut cmd, tool("ionice"))
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "3")
+    std.sys.arg(mut cmd, tool("ffmpeg"))
+    for a in bvcore.copy_args(src, part.clone(), info) { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(child_env())
+    let got = exec(cmd)
+    let .Some(out) = got else {
+        say(plain, MARK_BAD, "$src: cannot run ffmpeg")
+        return false
+    }
+    if !succeeded(out) {
+        remove_quiet(part)
+        let why = first_line(out.stderr)
+        if why.is_empty() { say(plain, MARK_BAD, "$src: ffmpeg failed") } else { say(plain, MARK_BAD, "$src: $why") }
+        return false
+    }
+    let moved = try { std.sys.Fs.rename(part.clone(), target.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if !moved {
+        remove_quiet(part)
+        say(plain, MARK_BAD, "$src: cannot store the copy")
+        return false
+    }
+    true
+}

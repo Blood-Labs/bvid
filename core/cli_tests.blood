@@ -1,0 +1,292 @@
+namespace bvcore
+
+/// Three typical monitor geometries, used by the saver cases.
+const THREE: str = "3840x2160+0+0,1920x1080+3840+0,1920x1080+5760+0"
+
+fn three() -> Vec<Rect> {
+    let v: Vec<Rect> = [
+        Rect { x: 0, y: 0, w: 3840, h: 2160 },
+        Rect { x: 3840, y: 0, w: 1920, h: 1080 },
+        Rect { x: 5760, y: 0, w: 1920, h: 1080 },
+    ]
+    v
+}
+
+/// The message of a `Bad` result, or `""` for any other mode.
+fn why(a: Args) -> str {
+    match a.mode {
+        .Bad { message } => message.clone(),
+        _ => "",
+    }
+}
+
+test "parses a full monitor geometry" {
+    assert parse_rect("3840x2160+2048+0") == .Some(Rect { x: 2048, y: 0, w: 3840, h: 2160 })
+}
+
+test "keeps a negative offset written in the plus form" {
+    assert parse_rect("1920x1080+-1920+0") == .Some(Rect { x: -1920, y: 0, w: 1920, h: 1080 })
+}
+
+test "keeps a negative y offset" {
+    assert parse_rect("1920x1080+0+-1080") == .Some(Rect { x: 0, y: -1080, w: 1920, h: 1080 })
+}
+
+test "refuses a missing size or offset" {
+    assert parse_rect("") == .None
+    assert parse_rect("1920x1080") == .None
+    assert parse_rect("1920+0+0") == .None
+    assert parse_rect("x1080+0+0") == .None
+    assert parse_rect("1920x+0+0") == .None
+    assert parse_rect("1920x1080+0") == .None
+    assert parse_rect("1920x1080+0+") == .None
+    assert parse_rect("1920x1080++0") == .None
+    assert parse_rect("1920x1080+0+0x") == .None
+}
+
+test "refuses a zero or oversized side" {
+    assert parse_rect("0x1080+0+0") == .None
+    assert parse_rect("1920x0+0+0") == .None
+    assert parse_rect("2147483648x1080+0+0") == .None
+    assert parse_rect("1920x2147483648+0+0") == .None
+    assert parse_rect("18446744073709551616x1080+0+0") == .None
+}
+
+test "refuses a non-digit or out-of-range offset" {
+    assert parse_rect("100x100+x0+0") == .None
+    assert parse_rect("100x100+2147483648+0") == .None
+    assert parse_rect("100x100+0+-2147483649") == .None
+}
+
+test "no arguments is bad" {
+    assert parse_args([]) == Args { mode: .Bad { message: "no file to play" }, plain: false }
+}
+
+test "one file plays" {
+    assert parse_args(["a.mp4"]) == Args {
+        mode: .Play { files: ["a.mp4"], kitty: false, fullscreen: false, gui: false }
+        plain: false
+    }
+}
+
+test "play flags after the files set the mode" {
+    assert parse_args(["a.mp4", "--kitty", "--fullscreen"]) == Args {
+        mode: .Play { files: ["a.mp4"], kitty: true, fullscreen: true, gui: false }
+        plain: false
+    }
+}
+
+test "gui is a play flag" {
+    assert parse_args(["a.mp4", "--gui"]) == Args {
+        mode: .Play { files: ["a.mp4"], kitty: false, fullscreen: false, gui: true }
+        plain: false
+    }
+}
+
+test "kitty with gui is bad" {
+    let a = parse_args(["a.mp4", "--kitty", "--gui"])
+    assert why(a) == "--kitty and --gui cannot be used together"
+}
+
+test "an unknown flag is bad" {
+    let a = parse_args(["--zoom", "a.mp4"])
+    assert why(a) == "unknown flag: --zoom"
+}
+
+test "a single-dash token is an unknown flag" {
+    let a = parse_args(["-x.mp4"])
+    assert why(a) == "unknown flag: -x.mp4"
+}
+
+test "a single dash still names a file" {
+    assert parse_args(["-"]) == Args {
+        mode: .Play { files: ["-"], kitty: false, fullscreen: false, gui: false }
+        plain: false
+    }
+}
+
+test "after the separator every word is a file" {
+    assert parse_args(["--", "--kitty", "wall", "--plain"]) == Args {
+        mode: .Play { files: ["--kitty", "wall", "--plain"], kitty: false, fullscreen: false, gui: false }
+        plain: false
+    }
+}
+
+test "a command word later is a file" {
+    assert parse_args(["a.mp4", "wall"]) == Args {
+        mode: .Play { files: ["a.mp4", "wall"], kitty: false, fullscreen: false, gui: false }
+        plain: false
+    }
+}
+
+test "a relative command name is a file" {
+    assert parse_args(["./wall"]) == Args {
+        mode: .Play { files: ["./wall"], kitty: false, fullscreen: false, gui: false }
+        plain: false
+    }
+}
+
+test "plain works in every mode" {
+    assert parse_args(["a.mp4", "--plain"]) == Args {
+        mode: .Play { files: ["a.mp4"], kitty: false, fullscreen: false, gui: false }
+        plain: true
+    }
+}
+
+test "wall plays one file on a monitor" {
+    assert parse_args(["wall", "bg.mp4", "--monitor", "HDMI-1"]) == Args {
+        mode: .Wall { file: "bg.mp4", monitor: "HDMI-1" }
+        plain: false
+    }
+}
+
+test "wall defaults its monitor to the primary" {
+    assert parse_args(["wall", "bg.mp4"]) == Args {
+        mode: .Wall { file: "bg.mp4", monitor: "" }
+        plain: false
+    }
+}
+
+test "wall without a file is bad" {
+    let a = parse_args(["wall"])
+    assert why(a) == "no file for the wallpaper"
+}
+
+test "wall takes only one file" {
+    let a = parse_args(["wall", "a.mp4", "b.mp4"])
+    assert why(a) == "wall takes one file"
+}
+
+test "saver takes three monitors and a duration" {
+    assert parse_args(["saver", "--monitors", THREE, "--seconds", "60"]) == Args {
+        mode: .Saver { monitors: three(), seconds: 60 }
+        plain: false
+    }
+}
+
+test "saver defaults its duration to no limit" {
+    assert parse_args(["saver", "--monitors", THREE]) == Args {
+        mode: .Saver { monitors: three(), seconds: 0 }
+        plain: false
+    }
+}
+
+test "saver refuses a monitor count other than three" {
+    let a = parse_args(["saver", "--monitors", "1920x1080+0+0,1920x1080+1920+0"])
+    assert why(a) == "saver needs exactly three monitors"
+    let b = parse_args(["saver"])
+    assert why(b) == "saver needs exactly three monitors"
+}
+
+test "saver refuses a broken monitor geometry" {
+    let a = parse_args(["saver", "--monitors", "1920x1080+0+0,1920x1080+1920+0,nope"])
+    assert why(a) == "invalid monitor geometry list: '1920x1080+0+0,1920x1080+1920+0,nope'"
+}
+
+test "saver takes no file arguments" {
+    let a = parse_args(["saver", "a.mp4", "--monitors", THREE])
+    assert why(a) == "saver takes no file arguments"
+}
+
+test "saver refuses a duration that does not parse" {
+    let a = parse_args(["saver", "--monitors", THREE, "--seconds", "soon"])
+    assert why(a) == "invalid number for --seconds: 'soon'"
+}
+
+test "copies takes roots with its defaults" {
+    assert parse_args(["copies", "videos"]) == Args {
+        mode: .Copies { roots: ["videos"], dry_run: false, limit: 0 }
+        plain: false
+    }
+}
+
+test "copies takes a dry run, a limit and several roots" {
+    assert parse_args(["copies", "a", "b", "--dry-run", "--limit", "5"]) == Args {
+        mode: .Copies { roots: ["a", "b"], dry_run: true, limit: 5 }
+        plain: false
+    }
+}
+
+test "copies without roots is bad" {
+    let a = parse_args(["copies"])
+    assert why(a) == "copies needs at least one directory"
+}
+
+test "copies refuses a limit that does not parse" {
+    let a = parse_args(["copies", "a", "--limit", "ten"])
+    assert why(a) == "invalid number for --limit: 'ten'"
+    let b = parse_args(["copies", "a", "--limit", "-5"])
+    assert why(b) == "invalid number for --limit: '-5'"
+    let c = parse_args(["copies", "a", "--limit", "+5"])
+    assert why(c) == "invalid number for --limit: '+5'"
+}
+
+test "copies refuses play flags" {
+    let a = parse_args(["copies", "a", "--kitty"])
+    assert why(a) == "unknown flag: --kitty"
+}
+
+test "a flag without its value is bad" {
+    let a = parse_args(["copies", "a", "--limit"])
+    assert why(a) == "missing value for --limit"
+    let b = parse_args(["wall", "a.mp4", "--monitor"])
+    assert why(b) == "missing value for --monitor"
+}
+
+test "help wins without a file" {
+    assert parse_args(["--help"]) == Args { mode: .Help, plain: false }
+}
+
+test "help wins over a bad flag" {
+    assert parse_args(["--help", "--zoom"]) == Args { mode: .Help, plain: false }
+    assert parse_args(["--zoom", "--help"]) == Args { mode: .Help, plain: false }
+}
+
+test "help after the separator is a file" {
+    assert parse_args(["--", "--help"]) == Args {
+        mode: .Play { files: ["--help"], kitty: false, fullscreen: false, gui: false }
+        plain: false
+    }
+}
+
+test "version" {
+    assert parse_args(["--version"]) == Args { mode: .Version, plain: false }
+}
+
+test "plain travels with help" {
+    assert parse_args(["--plain", "--help"]) == Args { mode: .Help, plain: true }
+}
+
+test "help text names every command, flag and exit code" {
+    let h: str = help_text()
+    let words: Vec<str> = [
+        "usage: bvid",
+        "wall",
+        "saver",
+        "copies",
+        "--kitty",
+        "--fullscreen",
+        "--gui",
+        "--plain",
+        "--help",
+        "--version",
+        "--monitor",
+        "--monitors",
+        "--seconds",
+        "--dry-run",
+        "--limit",
+        "--",
+        "exit status: 0",
+        "1 playback failed",
+        "2 bad usage",
+        "3 cannot start",
+    ]
+    for w in words { assert h.contains(w) }
+}
+
+test "help text is one final newline" {
+    let h: str = help_text()
+    assert h.len() > 200u64
+    assert h.ends_with("\n")
+    assert !h.ends_with("\n\n")
+}

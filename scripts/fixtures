@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Generates small test clips in fixtures/ (ignored by Git). Nothing personal is used.
+set -euo pipefail
+case "${1:-}" in -h|--help) echo 'usage: scripts/fixtures   (makes missing clips in fixtures/)'; exit 0 ;; esac
+cd "$(dirname "$0")/.."; mkdir -p fixtures
+make() { # name size pixel-format seconds
+  [ -s "fixtures/$1" ] || ffmpeg -v error -nostdin -y -f lavfi -i "testsrc2=s=$2:r=30:d=$4" -pix_fmt "$3" -c:v libx265 -x265-params log-level=error -tag:v hvc1 "fixtures/$1"; }
+make wide8.mp4 640x360 yuv420p 2
+make wide10.mp4 640x360 yuv420p10le 2
+[ -s fixtures/tall.mp4 ] || ffmpeg -v error -nostdin -y -display_rotation 90 -i fixtures/wide8.mp4 -c copy fixtures/tall.mp4
+cp -n fixtures/wide8.mp4 "fixtures/odd name's #1 \"x\".mp4"
+ls -1 fixtures

@@ -1,0 +1,199 @@
+/// Decides which clips need a smaller copy, and how to make it.
+namespace bvcore
+
+/// The budget from the plan: 85% of the measured 1,418 million pixels per second.
+const PIXEL_BUDGET: u64 = 1200000000
+/// 1440p: above this stored pixel count a clip gets a copy.
+const COPY_ABOVE: u64 = 3686400
+const COPY_FIT_W: u64 = 2048
+const COPY_FIT_H: u64 = 1152
+const BITS_LOW: u64 = 2000000
+const BITS_HIGH: u64 = 20000000
+
+/// A rotation of 90 or 270 degrees is shown turned. Negative angles count the same.
+priv fn turns(rotation: i64) -> bool {
+    let m = rotation % 360
+    let a = if m < 0 { -m } else { m }
+    a == 90 || a == 270
+}
+
+/// 10, 12 and 16 bit pixel formats all need the `main10` profile.
+priv fn is_ten_bit(pix: str) -> bool {
+    pix.contains("10") || pix.contains("12") || pix.contains("16")
+}
+
+/// `60000/1001` is 59940; `0/0`, `N/A` and an empty value are 0.
+priv fn parse_rate(text: str) -> u32 {
+    if text.is_empty() { return 0 }
+    if text.contains("/") {
+        let parts = text.split("/")
+        if parts.len() != 2 { return 0 }
+        let num = std.num.parse_u64(parts[0]) ?? 0
+        let den = std.num.parse_u64(parts[1]) ?? 0
+        if den == 0 { return 0 }
+        return (num * 1000 / den).to_u32()
+    }
+    let f = std.num.parse_f64(text) ?? 0.0
+    if f <= 0.0 { return 0 }
+    (f * 1000.0).to_u32()
+}
+
+/// Seconds as text, rounded to the nearest millisecond. Bad text is 0.
+priv fn secs_to_ms(text: str) -> u64 {
+    let s = std.num.parse_f64(text) ?? 0.0
+    if s <= 0.0 { return 0 }
+    (s * 1000.0 + 0.5).to_u64()
+}
+
+/// Walks `side_data_list` until it finds a `rotation`. A Bad array is an upright clip.
+priv fn side_rotation(list: std.json.Cursor) -> i64 fails { std.json.Bad } {
+    let i: u64 = 0
+    loop {
+        let entry = list.index(i)?
+        let rot = opt_int(entry, "rotation")
+        if rot != 0 { return rot }
+        i += 1
+    }
+}
+
+/// Optional text: absent or unreadable is the empty string.
+priv fn opt_text(c: std.json.Cursor, key: str) -> str {
+    let v = try { c.opt_str(key)? } catch { std.json.Bad { .. } => .None }
+    if v is .Some(s) { s } else { "" }
+}
+
+/// Optional integer: absent or unreadable is 0.
+priv fn opt_int(c: std.json.Cursor, key: str) -> i64 {
+    let v = try { c.opt_i64(key)? } catch { std.json.Bad { .. } => .None }
+    v ?? 0i64
+}
+
+pub fn parse_probe(json: str) -> Probe fails { std.json.Bad } {
+    let raw = std.bytes.of_str(json)
+    let c = std.json.Cursor.new(raw.view_of())
+    let streams = c.field("streams")?
+    let stream = streams.index(0)?
+    let width = stream.field("width")?
+    let height = stream.field("height")?
+    let size = Size { w: width.as_u64()?.to_u32(), h: height.as_u64()?.to_u32() }
+    let side_data = stream.opt_field("side_data_list")?
+    let turned = if side_data is .Some(list) {
+        turns(try { side_rotation(list)? } catch { std.json.Bad { .. } => 0i64 })
+    } else {
+        false
+    }
+    let format = c.opt_field("format")?
+    let duration_ms = if format is .Some(fmt) {
+        secs_to_ms(opt_text(fmt, "duration"))
+    } else {
+        0u64
+    }
+    Probe {
+        size: size
+        turned: turned
+        fps_milli: parse_rate(opt_text(stream, "avg_frame_rate"))
+        duration_ms: duration_ms
+        ten_bit: is_ten_bit(opt_text(stream, "pix_fmt"))
+    }
+}
+
+pub fn needs_copy(p: Probe) -> bool {
+    p.size.w.to_u64() * p.size.h.to_u64() > COPY_ABOVE
+}
+
+/// Rounds down to the nearest even number.
+priv fn even_down(n: u32) -> u32 {
+    n - (n % 2)
+}
+
+pub fn copy_size(p: Probe) -> Size {
+    let shown_w = if p.turned { p.size.h } else { p.size.w }
+    let shown_h = if p.turned { p.size.w } else { p.size.h }
+    let tw = shown_w
+    let th = shown_h
+    if shown_w.to_u64() > COPY_FIT_W || shown_h.to_u64() > COPY_FIT_H {
+        if shown_w.to_u64() * COPY_FIT_H >= shown_h.to_u64() * COPY_FIT_W {
+            tw = COPY_FIT_W.to_u32()
+            th = (shown_h.to_u64() * COPY_FIT_W / shown_w.to_u64()).to_u32()
+        } else {
+            th = COPY_FIT_H.to_u32()
+            tw = (shown_w.to_u64() * COPY_FIT_H / shown_h.to_u64()).to_u32()
+        }
+    }
+    let ew = even_down(tw)
+    let eh = even_down(th)
+    if p.turned { Size { w: eh, h: ew } } else { Size { w: ew, h: eh } }
+}
+
+pub fn copy_bitrate(s: Size, fps_milli: u32) -> u64 {
+    let fps = if fps_milli == 0 { 30000u32 } else { fps_milli }
+    let raw = s.w.to_u64() * s.h.to_u64() * fps.to_u64() / 10000u64
+    if raw < BITS_LOW { BITS_LOW } else if raw > BITS_HIGH { BITS_HIGH } else { raw }
+}
+
+pub fn copy_args(src: str, dst: str, p: Probe) -> Vec<str> {
+    let size = copy_size(p)
+    let bits = copy_bitrate(size, p.fps_milli)
+    let profile = if p.ten_bit { "main10" } else { "main" }
+    let scale = "scale_cuda=${size.w}:${size.h}"
+    let args: Vec<str> = Vec.new()
+    args.push("-v")
+    args.push("error")
+    args.push("-nostdin")
+    args.push("-y")
+    args.push("-hwaccel")
+    args.push("cuda")
+    args.push("-hwaccel_output_format")
+    args.push("cuda")
+    args.push("-noautorotate")
+    args.push("-i")
+    args.push(src.clone())
+    args.push("-map")
+    args.push("0:v:0")
+    args.push("-an")
+    args.push("-vf")
+    args.push(scale)
+    args.push("-c:v")
+    args.push("hevc_nvenc")
+    args.push("-profile:v")
+    args.push(profile)
+    args.push("-b:v")
+    args.push(std.text.show(bits))
+    args.push("-tag:v")
+    args.push("hvc1")
+    args.push("-movflags")
+    args.push("+faststart")
+    args.push("-f")
+    args.push("mp4")
+    args.push(dst.clone())
+    args
+}
+
+pub fn copy_name(path: str, bytes: u64, mtime_ns: i64) -> str {
+    // One key with separators, so neither the number text nor a path can shift into another field.
+    let key = std.bytes.Bytes.new()
+    key.push_str(path)
+    key.push_byte(31)
+    key.push_u64(bytes)
+    key.push_byte(31)
+    key.push_i64(mtime_ns)
+    let h = std.hash.Xxh64.new(0)
+    h.update(key.view_of())
+    let raw = std.bytes.Bytes.new()
+    raw.push_u64_be(h.finish())
+    "${std.enc.hex_str(raw.view_of())}.mp4"
+}
+
+@overflow(wrap)
+pub fn pixel_rate(p: Probe) -> u64 {
+    p.size.w.to_u64() * p.size.h.to_u64() * p.fps_milli.to_u64() / 1000
+}
+
+pub fn fits_budget(rates: [u64]) -> bool {
+    let total: u64 = 0
+    for r in rates {
+        if r > PIXEL_BUDGET || total > PIXEL_BUDGET - r { return false }
+        total += r
+    }
+    true
+}

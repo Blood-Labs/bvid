@@ -1,0 +1,29 @@
+namespace bvnative
+
+/// Opens a window, so it does nothing unless asked: `BVID_TEST_X11=1 xvfb-run -a blood test native/screen_tests.blood`.
+test "a video plays in a child window that moves" {
+    provide { std.sys.Host, MpvSys, XSys, std.Unsafe } {
+        if std.sys.Env.var("BVID_TEST_X11") is .Some(_) {
+            let result = try { play_in_child()? } catch { NoDisplay { .. } => "no display", MpvError { what, .. } => what, std.Malformed { .. } => "name" }
+            assert result == "played"
+        }
+    }
+}
+
+fn play_in_child() -> str needs { MpvSys, XSys, std.Unsafe, std.sys.Clock } fails { NoDisplay, MpvError, std.Malformed } {
+    let s = Screen.open()?
+    let top = s.cover(0, 0, 640, 360, false)
+    let box = s.child(top, 0, 0, 640, 360)
+    let p = Player.open([("wid", "$box"), ("vo", "x11"), ("hwdec", "no"), ("ao", "null"), ("config", "no")])?
+    p.command(["loadfile", "fixtures/wide8.mp4"])?
+    let out = "never ended"
+    for i in 0..600 {
+        s.move_to(box, (i % 100).to_i32(), 0)
+        s.flush()
+        if p.next_event() is .Ended { failed } { out = if failed { "failed" } else { "played" }; break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    p.close()
+    s.close()
+    out
+}

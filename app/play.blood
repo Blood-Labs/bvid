@@ -1,0 +1,159 @@
+/// `bvid FILE...`: mpv shows the picture, the terminal shows the controls.
+namespace bvid
+
+/// The same folder the copies wait on. `None` when nothing can be locked; playing matters more.
+priv fn hold_lock() -> Option<bvnative.Lock> needs { std.sys.Fs, std.sys.Env, bvnative.LockSys } {
+    let path = lock_path()
+    let _ = try { std.sys.Fs.make_dir_all(path[0..path.len() - 13])?; true } catch { std.sys.IoError { .. } => false }
+    (try bvnative.Lock.shared(path)).ok()
+}
+
+/// What mpv is started with. `idle=once` waits for the first file, then closes after the last. `BVID_VO` replaces the output in tests and needs no graphics card.
+pub fn play_options(kitty: bool, fullscreen: bool, rows: u16, test_vo: str) -> Vec<(str, str)> {
+    let o: Vec<(str, str)> = [("config", "yes"), ("terminal", "no"), ("idle", "once"), ("title", "bvid: $${media-title}")]
+    if kitty {
+        o.push(("vo", "kitty"))
+        o.push(("hwdec", "nvdec-copy"))
+        o.push(("vo-kitty-use-shm", "yes"))
+        o.push(("vo-kitty-alt-screen", "no"))
+        o.push(("vo-kitty-config-clear", "no"))
+        o.push(("vo-kitty-rows", "${std.num.max(rows, 5) - 3}"))
+        o.push(("vo-kitty-top", "4"))
+    } else {
+        // mpv's default OpenGL output stalls up to 72 ms a frame here on 4K60; Vulkan stays under 3 ms.
+        o.push(("vo", "gpu-next"))
+        o.push(("gpu-api", "vulkan"))
+        o.push(("hwdec", "nvdec"))
+        o.push(("x11-name", "bvid"))
+        o.push(("osc", "yes"))
+        o.push(("input-default-bindings", "yes"))
+        o.push(("input-vo-keyboard", "yes"))
+        o.push(("fullscreen", if fullscreen { "yes" } else { "no" }))
+    }
+    if !test_vo.is_empty() {
+        o.push(("vo", test_vo.clone()))
+        o.push(("hwdec", "no"))
+        o.push(("ao", "null"))
+        o.push(("config", "no"))
+    }
+    o
+}
+
+/// The mpv command for a key, or nothing.
+pub fn mpv_command(a: bvcore.Action) -> Vec<str> {
+    match a {
+        .Quit => ["quit"]
+        .TogglePause => ["cycle", "pause"]
+        .Seek { ms } => ["seek", "${ms / 1000}"]
+        .Volume { by } => ["add", "volume", "$by"]
+        .Mute => ["cycle", "mute"]
+        .Speed { tenths } => ["add", "speed", if tenths < 0 { "-0.1" } else { "0.1" }]
+        .Next => ["playlist-next"]
+        .Prev => ["playlist-prev"]
+        .Fullscreen => ["cycle", "fullscreen"]
+        .NextSub => ["cycle", "sub"]
+        .NextAudio => ["cycle", "audio"]
+        .ToggleHelp | .None => []
+    }
+}
+
+priv fn number(p: bvnative.Player, name: str) -> f64 needs { bvnative.MpvSys } {
+    std.f64.max(std.num.parse_f64(p.get(name) ?? "0") ?? 0.0, 0.0)
+}
+
+priv fn read_state(p: bvnative.Player, help: bool) -> bvcore.PlayerState needs { bvnative.MpvSys } {
+    bvcore.PlayerState {
+        title: p.get("media-title") ?? ""
+        pos_ms: (number(p, "time-pos") * 1000.0).to_u64()
+        len_ms: (number(p, "duration") * 1000.0).to_u64()
+        paused: (p.get("pause") ?? "no") == "yes"
+        muted: (p.get("mute") ?? "no") == "yes"
+        volume: number(p, "volume").to_u32()
+        speed_milli: (number(p, "speed") * 1000.0 + 0.5).to_u32()
+        index: number(p, "playlist-pos").to_u64()
+        count: number(p, "playlist-count").to_u64()
+        decoder: p.get("hwdec-current") ?? ""
+        dropped: (number(p, "frame-drop-count") + number(p, "decoder-frame-drop-count")).to_u64()
+        size: bvcore.Size { w: number(p, "width").to_u32(), h: number(p, "height").to_u32() }
+        fps_milli: (number(p, "container-fps") * 1000.0 + 0.5).to_u32()
+        help
+    }
+}
+
+/// Takes every waiting event. `.Some(ok)` once mpv has closed.
+priv fn drain(p: bvnative.Player, mut failed: bool) -> bool needs { bvnative.MpvSys, std.Unsafe } {
+    loop {
+        match p.next_event() {
+            .None => return false
+            .Shutdown => return true
+            .Ended { failed: bad } => { if bad { failed = true } }
+            _ => {}
+        }
+    }
+}
+
+priv fn terminal_rows() -> u16 needs { std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+    let h = terminal.Host.from_fds(0, 1)
+    let rows = h.size().ws_row
+    let _ = h.close()
+    rows
+}
+
+/// Plays every file and returns the exit status.
+pub fn run_play(files: [str], kitty: bool, fullscreen: bool, plain: bool) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, bvnative.MpvSys, bvnative.LockSys, std.Unsafe } {
+    let tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    if kitty && !tty { say(plain, MARK_BAD, "--kitty needs a terminal"); return 2 }
+    let rows: u16 = if tty { terminal_rows() } else { 24 }
+    let options = play_options(kitty, fullscreen, rows, std.sys.Env.var("BVID_VO") ?? "")
+    let p = try { bvnative.Player.open(options.view_of())? } catch {
+        bvnative.MpvError { what, .. } => { say(plain, MARK_BAD, "mpv cannot start: $what"); return 3 }
+        std.Malformed { .. } => { say(plain, MARK_BAD, "mpv cannot start"); return 3 }
+    }
+    let lock = hold_lock()
+    let failed = false
+    for f in files {
+        let sent = try { p.command(["loadfile", f.clone(), "append-play"])?; true } catch { bvnative.MpvError { .. } => false, std.Malformed { .. } => false }
+        if !sent { say(plain, MARK_BAD, "cannot open $f"); failed = true }
+    }
+    if tty { controls(p, rows, mut failed) } else {
+        while !drain(p, mut failed) { std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+    p.close()
+    if lock is .Some(l) { l.release() }
+    if failed { say(plain, MARK_BAD, "a file could not be played"); 1 } else { 0 }
+}
+
+/// Draws the controls ten times a second and turns keys into mpv commands.
+priv fn controls(p: bvnative.Player, rows: u16, mut failed: bool) needs { std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, bvnative.MpvSys, std.Unsafe } {
+    let h = terminal.Host.open()
+    let wake = terminal.WakeChannel.open()
+    let rt = tui.Runtime.new<u32>(80, rows, ui.tokens.Theme.Dark, terminal.caps_from_env(), tui.RunConfig { title: "bvid" })
+    rt.set_theme(tui.Theme {})
+    rt.note_host_size(h.size())
+    let scratch: [u8; 4096] = [0; 4096]
+    let events: Vec<terminal.Event> = []
+    let help = false
+    loop {
+        if drain(p, mut failed) { break }
+        let state = read_state(p, help)
+        // mpv's kitty output takes over the resize signal, so ask for the size each time.
+        rt.note_host_size(h.size())
+        rt.mark_dirty()
+        rt.paint_with_canvas(h.now(), { mut v => draw(state, mut v) }, { _, _, mut _ => () })
+        let _ = rt.commit()
+        if !rt.flush(mut h) { break }
+        if rt.poll_host(mut h, wake, h.now() + 100000000, mut scratch) < 0 { break }
+        events.clear()
+        rt.step_bytes(b"", h.now(), mut events)
+        for ev in events {
+            if ev is .Key { code, mods, kind, .. } && kind != terminal.KEY_RELEASE {
+                let action = key_action(code, mods)
+                if action is .ToggleHelp { help = !help }
+                let words = mpv_command(action)
+                if !words.is_empty() { let _ = try { p.command(words.view_of())?; true } catch { bvnative.MpvError { .. } => false, std.Malformed { .. } => false } }
+            }
+        }
+    }
+    terminal.WakeChannel.close(move wake)
+    let _ = h.close()
+}

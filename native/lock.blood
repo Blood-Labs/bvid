@@ -1,0 +1,40 @@
+/// A file lock that says "a video is playing". Any number of players share it.
+namespace bvnative
+
+pub shareable extern service LockSys {
+    priv fn creat(path: std.ffi.CStr, mode: u32) -> i32 = "creat"
+    priv fn flock(fd: i32, how: i32) -> i32 = "flock"
+    priv fn close(fd: i32) -> i32 = "close"
+}
+
+@derive(Eq, Show)
+pub struct LockError { path: str }
+
+pub struct Lock { priv fd: i32 }
+
+priv const SHARED: i32 = 1
+priv const EXCLUSIVE_NOW: i32 = 6
+
+/// The folder must exist. The lock ends with `release` or when the process ends.
+pub fn Lock.shared(path: str) -> Lock needs { LockSys } fails { LockError, std.Malformed } {
+    let fd = provide { std.mem.Arena } { LockSys.creat(std.ffi.CStr.from_str(path)?, 384) }
+    if fd < 0 { fail LockError { path: path.clone() } }
+    if LockSys.flock(fd, SHARED) != 0 {
+        let _ = LockSys.close(fd)
+        fail LockError { path: path.clone() }
+    }
+    Lock { fd }
+}
+
+pub fn Lock.release(move l: Lock) needs { LockSys } { let _ = LockSys.close(l.fd) }
+
+/// True when nothing plays. A lock that cannot be opened counts as free.
+pub fn Lock.is_free(path: str) -> bool needs { LockSys } {
+    let fd = provide { std.mem.Arena } {
+        LockSys.creat(try { std.ffi.CStr.from_str(path)? } catch { std.Malformed { .. } => return true }, 384)
+    }
+    if fd < 0 { return true }
+    let free = LockSys.flock(fd, EXCLUSIVE_NOW) == 0
+    let _ = LockSys.close(fd)
+    free
+}

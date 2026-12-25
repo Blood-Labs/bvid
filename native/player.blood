@@ -1,0 +1,87 @@
+/// One libmpv player.
+namespace bvnative
+
+pub shareable extern service MpvSys {
+    priv fn create() -> u64 = "mpv_create"
+    priv fn initialize(h: u64) -> i32 = "mpv_initialize"
+    priv fn terminate(h: u64) = "mpv_terminate_destroy"
+    priv fn set_option(h: u64, name: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "mpv_set_option_string"
+    priv fn set_property(h: u64, name: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "mpv_set_property_string"
+    priv fn get_property(h: u64, name: std.ffi.CStr) -> Option<std.ffi.CStr> = "mpv_get_property_string"
+    priv fn release(p: u64) = "mpv_free"
+    priv fn command_async(h: u64, tag: u64, @ptr args: [u64]) -> i32 = "mpv_command_async"
+    priv fn wait_event(h: u64, seconds: f64) -> u64 = "mpv_wait_event"
+}
+
+/// libmpv refused something. `what` names the option, property or command, never a file.
+@derive(Eq, Show)
+pub struct MpvError { what: str, code: i32 }
+
+@derive(Copy, Eq, Show)
+pub enum Event { None, Loaded, Ended { failed: bool }, Shutdown, Other }
+
+pub struct Player { priv raw: u64 }
+
+priv fn mpv_ok(code: i32, what: str) fails { MpvError } {
+    if code < 0 { fail MpvError { what: what.clone(), code } }
+}
+
+/// Options are set before mpv starts, so window and output choices are allowed.
+pub fn Player.open(options: [(str, str)]) -> Player needs { MpvSys } fails { MpvError, std.Malformed } {
+    let raw = MpvSys.create()
+    if raw == 0 { fail MpvError { what: "create", code: -1 } }
+    errdefer MpvSys.terminate(raw)
+    provide { std.mem.Arena } {
+        for (name, value) in options {
+            mpv_ok(MpvSys.set_option(raw, std.ffi.CStr.from_str(name)?, std.ffi.CStr.from_str(value)?), name)?
+        }
+    }
+    mpv_ok(MpvSys.initialize(raw), "initialize")?
+    Player { raw }
+}
+
+/// Each argument is passed on its own, so file names need no quoting. Never waits for mpv.
+pub fn Player.command(p: Player, args: [str]) needs { MpvSys } fails { MpvError, std.Malformed } {
+    provide { std.mem.Arena } {
+        let list: Vec<u64> = []
+        for a in args { list.push(std.ffi.CStr.from_str(a)?.as_ptr()) }
+        list.push(0)
+        mpv_ok(MpvSys.command_async(p.raw, 0, list.view_of()), "command")?
+    }
+}
+
+pub fn Player.get(p: Player, name: str) -> Option<str> needs { MpvSys } {
+    provide { std.mem.Arena } {
+        let key = try { std.ffi.CStr.from_str(name)? } catch { std.Malformed { .. } => return .None }
+        if MpvSys.get_property(p.raw, key) is .Some(found) {
+            let text = try { "${found.to_str()?}" } catch { std.Malformed { .. } => "" }
+            MpvSys.release(found.as_ptr())
+            return .Some(text)
+        }
+    }
+    .None
+}
+
+pub fn Player.set(p: Player, name: str, value: str) needs { MpvSys } fails { MpvError, std.Malformed } {
+    provide { std.mem.Arena } {
+        mpv_ok(MpvSys.set_property(p.raw, std.ffi.CStr.from_str(name)?, std.ffi.CStr.from_str(value)?), name)?
+    }
+}
+
+/// Returns `None` at once when nothing happened.
+pub fn Player.next_event(p: Player) -> Event needs { MpvSys, std.Unsafe } {
+    let at = MpvSys.wait_event(p.raw, 0.0)
+    // struct mpv_event { int id; int error; uint64_t userdata; void *data; }
+    let id = std.ffi.Ptr.from_raw<i32>(at).read()
+    if id == 0 { return .None }
+    if id == 1 { return .Shutdown }
+    if id == 8 { return .Loaded }
+    if id == 7 {
+        // struct mpv_event_end_file starts with int reason; 4 is an error.
+        let data = std.ffi.Ptr.from_raw<u64>(at + 16).read()
+        return .Ended { failed: std.ffi.Ptr.from_raw<i32>(data).read() == 4 }
+    }
+    .Other
+}
+
+pub fn Player.close(move p: Player) needs { MpvSys } { MpvSys.terminate(p.raw) }

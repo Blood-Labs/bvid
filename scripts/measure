@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Play real 4K60 clips full screen and count dropped frames for each way of drawing them.
+
+Clips are opened for reading only and shown as "landscape" and "portrait", never by name.
+picom is restarted for some rows and always put back at the end.
+Exit: 0 a row passed, 1 none passed, 2 bad usage or missing tool.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+TITLE = 'bvid-measure'
+OUTPUTS = {
+    'next-vulkan': ['--vo=gpu-next', '--gpu-api=vulkan'],
+    'gpu-opengl': ['--vo=gpu', '--gpu-api=opengl'],
+}
+COMPOSITORS = ('xrender', 'glx', 'off')
+WARMUP = 2.0
+
+
+def die(message):
+    print('error: ' + message, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def probe(path):
+    """Return 'landscape', 'portrait' or None for a clip that is not 4K60 10-bit HDR of 10 s or more."""
+    out = subprocess.run(
+        ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+         'stream=width,height,pix_fmt,avg_frame_rate,color_transfer:stream_side_data=rotation:format=duration',
+         '-of', 'json', str(path)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    try:
+        data = json.loads(out.stdout)
+        stream = data['streams'][0]
+        top, bottom = map(int, stream['avg_frame_rate'].split('/'))
+        fits = (stream['width'] * stream['height'] >= 8_000_000 and 58 <= top / bottom <= 61
+                and '10' in stream['pix_fmt'] and stream.get('color_transfer') == 'arib-std-b67'
+                and float(data['format']['duration']) >= 10)
+    except (ValueError, KeyError, IndexError, ZeroDivisionError):
+        return None
+    if not fits:
+        return None
+    turned = any(abs(side.get('rotation', 0)) % 180 == 90 for side in stream.get('side_data_list', []))
+    shown = (stream['height'], stream['width']) if turned else (stream['width'], stream['height'])
+    return 'landscape' if shown[0] > shown[1] else 'portrait'
+
+
+def pick(root):
+    paths = sorted(p for p in root.rglob('*') if p.suffix.lower() in ('.mov', '.mp4', '.mkv')
+                   and not p.is_symlink() and 40e6 < p.stat().st_size < 1.5e9)
+    found = {}
+    with ThreadPoolExecutor(4) as pool:
+        for start in range(0, len(paths), 16):
+            batch = paths[start:start + 16]
+            for path, kind in zip(batch, pool.map(probe, batch)):
+                if kind:
+                    found.setdefault(kind, path)
+            if len(found) == 2:
+                break
+    return found
+
+
+class Compositor:
+    """Swap picom's backend with a temporary config, then restore the normal one."""
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        self.was_running = subprocess.run(['pgrep', '-x', 'picom'], capture_output=True).returncode == 0
+        self.now = 'as found'
+        for source in ('~/.config/picom/picom.conf', '~/.config/picom.conf'):
+            if Path(source).expanduser().is_file():
+                self.text = Path(source).expanduser().read_text()
+                break
+        else:
+            self.text = 'backend = "xrender";\nvsync = true;\n'
+
+    def _stop(self):
+        subprocess.run(['pkill', '-x', 'picom'])
+        for _ in range(50):
+            if subprocess.run(['pgrep', '-x', 'picom'], capture_output=True).returncode:
+                return
+            time.sleep(.1)
+
+    def _start(self, *arguments):
+        subprocess.Popen(['picom', *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        time.sleep(1.2)
+
+    def use(self, backend):
+        if backend == self.now:
+            return
+        self._stop()
+        if backend != 'off':
+            config = self.folder / f'{backend}.conf'
+            config.write_text(re.sub(r'(?m)^\s*backend\s*=.*$', f'backend = "{backend}";', self.text))
+            self._start('--config', str(config))
+        self.now = backend
+
+    def restore(self):
+        if self.now != 'as found':
+            self._stop()
+            if self.was_running:
+                self._start()
+            self.now = 'as found'
+
+
+def ask(link, *names):
+    values = {}
+    for number, name in enumerate(names):
+        link.sendall(json.dumps(dict(command=['get_property', name], request_id=number + 1)).encode() + b'\n')
+    buffer = b''
+    while len(values) < len(names):
+        buffer += link.recv(65536)
+        *lines, buffer = buffer.split(b'\n')
+        for line in lines:
+            reply = json.loads(line)
+            if reply.get('request_id'):
+                values[names[reply['request_id'] - 1]] = reply.get('data')
+    return values
+
+
+COUNTERS = ('frame-drop-count', 'decoder-frame-drop-count', 'time-pos', 'hwdec-current', 'container-fps')
+
+
+def play(clip, output, seconds, monitor, folder, shot=None):
+    sock = Path(folder) / 'mpv.sock'
+    sock.unlink(missing_ok=True)
+    before = int(subprocess.check_output(['nvidia-smi', '--query-gpu=memory.used', '--format=csv,noheader,nounits']))
+    player = subprocess.Popen(
+        ['mpv', '--no-config', '--hwdec=nvdec', *OUTPUTS[output], '--no-audio', '--loop-file=inf', '--osc=no',
+         '--really-quiet', '--title=' + TITLE, '--input-ipc-server=' + str(sock), '--', str(clip)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    smi = None
+    try:
+        link = socket.socket(socket.AF_UNIX)
+        link.settimeout(5)
+        for _ in range(100):
+            try:
+                link.connect(str(sock))
+                break
+            except OSError:
+                time.sleep(.05)
+        placed = f'[title="^{TITLE}$"] move container to output {monitor}, focus, fullscreen enable'
+        for _ in range(60):
+            if b'"success":true' in subprocess.run(['i3-msg', placed], capture_output=True).stdout:
+                break
+            time.sleep(.05)
+        time.sleep(WARMUP)
+        smi = subprocess.Popen(['nvidia-smi', '--query-gpu=memory.used,utilization.gpu,utilization.decoder',
+                                '--format=csv,noheader,nounits', '-lms', '500'], stdout=subprocess.PIPE, text=True)
+        cpu = os.sysconf('SC_CLK_TCK')
+        ticks = lambda: sum(map(int, Path(f'/proc/{player.pid}/stat').read_text().rsplit(')', 1)[1].split()[11:13]))
+        first, began, used = ask(link, *COUNTERS), time.monotonic(), ticks()
+        time.sleep(seconds)
+        last, took, used = ask(link, *COUNTERS), time.monotonic() - began, ticks() - used
+        if shot:
+            subprocess.run(['import', '-window', 'root', '-resize', '25%', str(shot)])
+        smi.terminate()
+        samples = [tuple(map(int, line.split(','))) for line in smi.communicate()[0].splitlines() if line.count(',') == 2]
+        drops = sum(last[name] - first[name] for name in COUNTERS[:2])
+        frames = round(took * (last['container-fps'] or 60))
+        return dict(decoder=last['hwdec-current'] or 'no', drops=drops, percent=100 * drops / frames,
+                    memory=max(s[0] for s in samples) - before, gpu=round(statistics.mean(s[1] for s in samples)),
+                    nvdec=round(statistics.mean(s[2] for s in samples)), cpu=100 * used / cpu / took,
+                    load=os.getloadavg()[0])
+    finally:
+        if smi and smi.poll() is None:
+            smi.kill()
+        player.terminate()
+        try:
+            player.wait(5)
+        except subprocess.TimeoutExpired:
+            player.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('folder', nargs='?', type=Path, default=Path('/mnt/usb-8tb/hevin'))
+    parser.add_argument('--seconds', type=float, default=7, help='measured time per row, after a 2 s warm-up')
+    parser.add_argument('--monitor', default='DP-2')
+    parser.add_argument('--outputs', default=','.join(OUTPUTS), help='comma list (default: %(default)s)')
+    parser.add_argument('--compositors', default=','.join(COMPOSITORS), help='comma list (default: %(default)s)')
+    parser.add_argument('--shot', type=Path, help='save a small screenshot of the portrait clip here (private)')
+    parser.add_argument('--dry-run', action='store_true', help='only check tools and find clips')
+    args = parser.parse_args()
+    outputs, compositors = args.outputs.split(','), args.compositors.split(',')
+    if not set(outputs) <= set(OUTPUTS) or not set(compositors) <= set(COMPOSITORS):
+        parser.error('unknown output or compositor')
+    for tool in ('mpv', 'ffprobe', 'i3-msg', 'nvidia-smi', 'picom', 'import'):
+        shutil.which(tool) or die(tool + ' is not installed')
+    args.folder.is_dir() or die('no such folder; is the drive mounted?')
+    clips = pick(args.folder)
+    print('found: ' + (', '.join(sorted(clips)) or 'nothing'))
+    'landscape' in clips or die('no 4K60 10-bit HDR landscape clip of 10 s or more')
+    if args.dry_run:
+        return 0
+    for clip in clips.values():
+        with clip.open('rb') as handle:
+            while handle.read(1 << 24):
+                pass
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda *_: sys.exit(130))
+    row = '{:<10} {:<12} {:<8} {:<11} {:>6} {:>7} {:>9} {:>5} {:>6} {:>5} {:>6}'
+    print(row.format('clip', 'output', 'picom', 'decoder', 'drops', 'drop %', 'GPU MiB', '3D %', 'dec %', 'cpu%', 'load'), flush=True)
+    results = []
+
+    def show(kind, output, backend, folder, shot=None):
+        r = play(clips[kind], output, args.seconds, args.monitor, folder, shot)
+        print(row.format(kind, output, backend, r['decoder'], r['drops'], f"{r['percent']:.1f}", r['memory'],
+                         r['gpu'], r['nvdec'], round(r['cpu']), f"{r['load']:.1f}"), flush=True)
+        return r
+
+    with tempfile.TemporaryDirectory(prefix='bvid-measure-') as folder:
+        compositor = Compositor(folder)
+        try:
+            for backend in compositors:
+                compositor.use(backend)
+                for output in outputs:
+                    results.append((show('landscape', output, backend, folder), output, backend))
+            good = [r for r in results if r[0]['decoder'] == 'nvdec']
+            best = min(good or results, key=lambda r: (r[0]['drops'], r[0]['gpu']))
+            if 'portrait' in clips:
+                compositor.use(best[2])
+                show('portrait', best[1], best[2], folder, args.shot)
+        finally:
+            compositor.restore()
+    passed = best[0]['decoder'] == 'nvdec' and best[0]['percent'] <= 1
+    print(f"{'PASS' if passed else 'FAIL'} best: {best[1]} with picom {best[2]}")
+    return 0 if passed else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

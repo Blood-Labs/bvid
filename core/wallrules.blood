@@ -1,0 +1,169 @@
+/// Decides when the wallpaper pauses.
+namespace bvcore
+
+/// An `updated` older than this many seconds cannot be trusted.
+priv const STALE_S: f64 = 3.0
+/// The screensaver counts this as idle.
+priv const IDLE_PAUSE_S: f64 = 60.0
+
+/// True when the screensaver is previewing or has been idle for a minute,
+/// and only while its status is fresh: a missing, stale or broken file is false.
+pub fn idle_pause(status_json: str, now_s: f64) -> bool {
+    let cur: std.json.Cursor = std.json.Cursor.new(status_json)
+    let updated: Option<f64> = try {
+        .Some(cur.field("updated")?.as_f64()?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    match updated {
+        .None => false,
+        .Some(up) => {
+            if now_s - up > STALE_S { return false }
+            let idle: Option<f64> = try {
+                .Some(cur.field("idle_seconds")?.as_f64()?)
+            } catch {
+                std.json.Bad { .. } => .None
+            }
+            let previewing: bool = try {
+                (cur.field("preview_pid")?.kind()?) == std.json.Kind.Number
+            } catch {
+                std.json.Bad { .. } => false
+            }
+            let idle_s: f64 = idle ?? 0.0
+            idle_s >= IDLE_PAUSE_S || previewing
+        }
+    }
+}
+
+/// True when a visible workspace on `output` holds a fullscreen window, or when
+/// any node is globally fullscreen. Hidden workspaces and broken JSON are false.
+pub fn fullscreen_on(tree_json: str, workspaces_json: str, output: str) -> bool {
+    let names: Vec<str> = try {
+        visible_names(workspaces_json, output)?
+    } catch {
+        std.json.Bad { .. } => return false
+    }
+    let root: std.json.Cursor = std.json.Cursor.new(tree_json)
+    let found: bool = try {
+        any_mode(root, 2u64)? || visible_workspace_has_mode(root, names, 1u64)?
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    found
+}
+
+/// The names of the visible workspaces on `output`, from `i3-msg -t get_workspaces`.
+priv fn visible_names(workspaces_json: str, output: str) -> Vec<str> fails { std.json.Bad } {
+    let cur: std.json.Cursor = std.json.Cursor.new(workspaces_json)
+    let names: Vec<str> = Vec.new()
+    if !((cur.kind()?) == std.json.Kind.Array) { return names }
+    loop {
+        match cur.next_elem()? {
+            .Some(el) => {
+                if (el.kind()?) == std.json.Kind.Object {
+                    let out: str = field_str(el, "output") ?? ""
+                    if field_bool(el, "visible") && out == output {
+                        match field_str(el, "name") {
+                            .Some(name) => names.push(name),
+                            .None => {},
+                        }
+                    }
+                }
+            }
+            .None => break,
+        }
+    }
+    names
+}
+
+/// A node's `fullscreen_mode`, 0 when the key is absent.
+priv fn fullscreen_mode(c: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    match c.opt_field("fullscreen_mode")? {
+        .Some(v) => v.as_u64()?,
+        .None => 0u64,
+    }
+}
+
+/// True when any node in this subtree has `fullscreen_mode` equal to `want`.
+priv fn any_mode(c: std.json.Cursor, want: u64) -> bool fails { std.json.Bad } {
+    if !((c.kind()?) == std.json.Kind.Object) { return false }
+    if fullscreen_mode(c)? == want { return true }
+    if child_has_mode(c, "nodes", want)? { return true }
+    child_has_mode(c, "floating_nodes", want)?
+}
+
+/// True when any node under `key`'s array has `fullscreen_mode` equal to `want`.
+priv fn child_has_mode(c: std.json.Cursor, key: str, want: u64) -> bool fails { std.json.Bad } {
+    match c.opt_field(key)? {
+        .Some(kids) => {
+            let it: std.json.Cursor = kids
+            if !((it.kind()?) == std.json.Kind.Array) { return false }
+            loop {
+                match it.next_elem()? {
+                    .Some(kid) => { if any_mode(kid, want)? { return true } },
+                    .None => break,
+                }
+            }
+            false
+        }
+        .None => false,
+    }
+}
+
+/// True when a workspace named in `names` has any node with `fullscreen_mode` `want`.
+priv fn visible_workspace_has_mode(c: std.json.Cursor, names: [str], want: u64) -> bool fails { std.json.Bad } {
+    if !((c.kind()?) == std.json.Kind.Object) { return false }
+    let kind: str = field_str(c, "type") ?? ""
+    if kind == "workspace" {
+        let name: str = field_str(c, "name") ?? ""
+        if !name_listed(names, name) { return false }
+        return any_mode(c, want)?
+    }
+    if child_visible_workspace_has_mode(c, "nodes", names, want)? { return true }
+    child_visible_workspace_has_mode(c, "floating_nodes", names, want)?
+}
+
+/// True when any workspace under `key`'s array matches `names` and has mode `want`.
+priv fn child_visible_workspace_has_mode(c: std.json.Cursor, key: str, names: [str], want: u64) -> bool fails { std.json.Bad } {
+    match c.opt_field(key)? {
+        .Some(kids) => {
+            let it: std.json.Cursor = kids
+            if !((it.kind()?) == std.json.Kind.Array) { return false }
+            loop {
+                match it.next_elem()? {
+                    .Some(kid) => { if visible_workspace_has_mode(kid, names, want)? { return true } },
+                    .None => break,
+                }
+            }
+            false
+        }
+        .None => false,
+    }
+}
+
+/// True when `name` is one of the workspace names.
+priv fn name_listed(names: [str], name: str) -> bool {
+    for i in 0..names.len {
+        if names[i] == name { return true }
+    }
+    false
+}
+
+/// A string field, or `.None` when it is missing or not a string.
+priv fn field_str(c: std.json.Cursor, key: str) -> Option<str> {
+    try {
+        .Some(c.field(key)?.as_str()?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// A boolean field, or false when it is missing or not a boolean.
+priv fn field_bool(c: std.json.Cursor, key: str) -> bool {
+    let got: Option<bool> = try {
+        .Some(c.field(key)?.as_bool()?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    got ?? false
+}

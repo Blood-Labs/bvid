@@ -1,0 +1,241 @@
+namespace bvcore
+
+fn wide10() -> Probe {
+    Probe { size: Size { w: 3840, h: 2160 }, turned: false, fps_milli: 59940, duration_ms: 12346, ten_bit: true }
+}
+
+fn is_hex_digit(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+// ---- parse_probe ----
+
+test "reads a 4K landscape HDR probe" {
+    let text = r#"{"streams":[{"width":3840,"height":2160,"pix_fmt":"yuv420p10le","avg_frame_rate":"60000/1001","side_data_list":[{"side_data_type":"Display Matrix","rotation":90}]}],"format":{"duration":"12.345678"}}"#
+    let p = parse_probe(text)?
+    assert p.size.w == 3840
+    assert p.size.h == 2160
+    assert p.turned
+    assert p.fps_milli == 59940
+    assert p.duration_ms == 12346
+    assert p.ten_bit
+}
+
+test "reads a portrait clip with negative rotation" {
+    let text = r#"{"streams":[{"width":3840,"height":2160,"pix_fmt":"yuv420p","avg_frame_rate":"60000/1001","side_data_list":[{"rotation":-90}]}],"format":{"duration":"0.000000"}}"#
+    let p = parse_probe(text)?
+    assert p.turned
+    assert !p.ten_bit
+    assert p.duration_ms == 0
+}
+
+test "rotation 270 turns and 180 does not" {
+    let a = parse_probe(r#"{"streams":[{"width":1920,"height":1080,"avg_frame_rate":"30000/1001","side_data_list":[{"rotation":270}]}]}"#)?
+    let b = parse_probe(r#"{"streams":[{"width":1920,"height":1080,"avg_frame_rate":"30000/1001","side_data_list":[{"rotation":180}]}]}"#)?
+    assert a.turned
+    assert !b.turned
+}
+
+test "rotation 450 counts as 90 and 0 as upright" {
+    let a = parse_probe(r#"{"streams":[{"width":1920,"height":1080,"side_data_list":[{"rotation":450}]}]}"#)?
+    let b = parse_probe(r#"{"streams":[{"width":1920,"height":1080,"side_data_list":[{"rotation":0}]}]}"#)?
+    assert a.turned
+    assert !b.turned
+}
+
+test "an absent rotation leaves the clip upright" {
+    let p = parse_probe(r#"{"streams":[{"width":1920,"height":1080,"avg_frame_rate":"30/1"}]}"#)?
+    assert !p.turned
+    assert p.fps_milli == 30000
+}
+
+test "an empty side data list leaves the clip upright" {
+    let p = parse_probe(r#"{"streams":[{"width":1920,"height":1080,"side_data_list":[]}]}"#)?
+    assert !p.turned
+}
+
+test "rotation in a later side data entry is found" {
+    let p = parse_probe(r#"{"streams":[{"width":3840,"height":2160,"side_data_list":[{"side_data_type":"Mastering display metadata"},{"rotation":90}]}]}"#)?
+    assert p.turned
+}
+
+test "a rotated odd size keeps the shown pixels" {
+    let p = parse_probe(r#"{"streams":[{"width":3841,"height":2161,"side_data_list":[{"rotation":90}]}]}"#)?
+    assert p.size.w == 3841
+    assert p.size.h == 2161
+    assert p.turned
+}
+
+test "0/0 frame rate is zero and 24000/1001 is 23976" {
+    let a = parse_probe(r#"{"streams":[{"width":1920,"height":1080,"avg_frame_rate":"0/0"}]}"#)?
+    let b = parse_probe(r#"{"streams":[{"width":1920,"height":1080,"avg_frame_rate":"24000/1001"}]}"#)?
+    assert a.fps_milli == 0
+    assert b.fps_milli == 23976
+}
+
+test "an unreadable frame rate is zero" {
+    let p = parse_probe(r#"{"streams":[{"width":1920,"height":1080,"avg_frame_rate":"N/A"}]}"#)?
+    assert p.fps_milli == 0
+}
+
+test "a missing duration and N/A duration are zero" {
+    let a = parse_probe(r#"{"streams":[{"width":1920,"height":1080}],"format":{}}"#)?
+    let b = parse_probe(r#"{"streams":[{"width":1920,"height":1080}],"format":{"duration":"N/A"}}"#)?
+    assert a.duration_ms == 0
+    assert b.duration_ms == 0
+}
+
+test "a 12-bit format counts as ten bit" {
+    let p = parse_probe(r#"{"streams":[{"width":1920,"height":1080,"pix_fmt":"p012le"}]}"#)?
+    assert p.ten_bit
+}
+
+test "broken json is refused" {
+    let refused = try { let _ = parse_probe(r#"{not json"#)?; false } catch { std.json.Bad { .. } => true }
+    assert refused
+}
+
+test "a probe with no stream is refused" {
+    let refused = try { let _ = parse_probe(r#"{"error":{"code":-2,"string":"No such file or directory"}}"#)?; false } catch { std.json.Bad { .. } => true }
+    assert refused
+}
+
+test "an empty stream list is refused" {
+    let refused = try { let _ = parse_probe(r#"{"streams":[]}"#)?; false } catch { std.json.Bad { .. } => true }
+    assert refused
+}
+
+// ---- needs_copy ----
+
+test "4K needs a copy and 2560x1440 does not" {
+    assert needs_copy(Probe { size: Size { w: 3840, h: 2160 }, turned: false })
+    assert !needs_copy(Probe { size: Size { w: 2560, h: 1440 }, turned: false })
+    assert needs_copy(Probe { size: Size { w: 3840, h: 2160 }, turned: true })
+}
+
+test "small clips need no copy" {
+    assert !needs_copy(Probe { size: Size { w: 1920, h: 1080 } })
+    assert !needs_copy(Probe { size: Size { w: 0, h: 0 } })
+}
+
+// ---- copy_size ----
+
+test "4K landscape becomes 2048x1152 and 4K portrait becomes 1152x648" {
+    let a = copy_size(Probe { size: Size { w: 3840, h: 2160 }, turned: false })
+    let b = copy_size(Probe { size: Size { w: 3840, h: 2160 }, turned: true })
+    assert a.w == 2048
+    assert a.h == 1152
+    assert b.w == 1152
+    assert b.h == 648
+}
+
+test "an odd scaled size rounds down to even" {
+    let a = copy_size(Probe { size: Size { w: 3000, h: 1693 }, turned: false })
+    assert a.w == 2040
+    assert a.h == 1152
+}
+
+test "a wide clip is limited by width" {
+    let a = copy_size(Probe { size: Size { w: 4000, h: 1000 }, turned: false })
+    assert a.w == 2048
+    assert a.h == 512
+}
+
+test "a small odd clip is not enlarged and rounds even" {
+    let a = copy_size(Probe { size: Size { w: 1280, h: 721 }, turned: false })
+    assert a.w == 1280
+    assert a.h == 720
+}
+
+test "an empty probe gives an empty copy" {
+    let a = copy_size(Probe { size: Size { w: 0, h: 0 } })
+    assert a.w == 0
+    assert a.h == 0
+}
+
+// ---- copy_bitrate ----
+
+test "bitrate is 0.1 bit per pixel per frame" {
+    assert copy_bitrate(Size { w: 2048, h: 1152 }, 59940) == 14141620
+    assert copy_bitrate(Size { w: 2048, h: 1152 }, 60000) == 14155776
+}
+
+test "bitrate holds between 2 and 20 million" {
+    assert copy_bitrate(Size { w: 100, h: 100 }, 1000) == 2000000
+    assert copy_bitrate(Size { w: 3840, h: 2160 }, 120000) == 20000000
+}
+
+test "an fps of zero counts as 30" {
+    assert copy_bitrate(Size { w: 2048, h: 1152 }, 0) == 7077888
+}
+
+ // ---- copy_args ----
+
+test "copy args are exactly ffmpeg arguments, one per element" {
+    let src = r#"a b's #1 "x".mp4"#
+    let dst = "out dir/copy.mp4"
+    let got = copy_args(src, dst, wide10())
+    let want = "-v error -nostdin -y -hwaccel cuda -hwaccel_output_format cuda -noautorotate -i ${src} -map 0:v:0 -an -vf scale_cuda=2048:1152 -c:v hevc_nvenc -profile:v main10 -b:v 14141620 -tag:v hvc1 -movflags +faststart -f mp4 ${dst}"
+    assert got[10] == src
+    assert got[28] == dst
+    assert std.text.join(got, " ") == want
+}
+
+test "an eight bit clip uses the main profile at its own size" {
+    let p = Probe { size: Size { w: 1920, h: 1080 }, turned: false, fps_milli: 30000, ten_bit: false }
+    let got = copy_args("in.mp4", "out.mp4", p)
+    let want = "-v error -nostdin -y -hwaccel cuda -hwaccel_output_format cuda -noautorotate -i in.mp4 -map 0:v:0 -an -vf scale_cuda=1920:1080 -c:v hevc_nvenc -profile:v main -b:v 6220800 -tag:v hvc1 -movflags +faststart -f mp4 out.mp4"
+    assert std.text.join(got, " ") == want
+}
+
+ // ---- copy_name ----
+
+test "a copy name is 16 lowercase hex digits and .mp4" {
+    let name = copy_name("/videos/clip one.mkv", 123456789, 1700000000000000000)
+    assert name.len() == 20
+    assert name.ends_with(".mp4")
+    for i in 0..16 {
+        assert is_hex_digit(name.byte(i))
+    }
+}
+
+test "a copy name is stable for the same input" {
+    assert copy_name("a.mp4", 1, 2) == copy_name("a.mp4", 1, 2)
+}
+
+test "every copy name input changes the name" {
+    let base = copy_name("a.mp4", 10, 20)
+    assert copy_name("b.mp4", 10, 20) != base
+    assert copy_name("a.mp4", 11, 20) != base
+    assert copy_name("a.mp4", 10, 21) != base
+    assert copy_name("a1.mp4", 2, 3) != copy_name("a.mp4", 12, 3)
+}
+
+test "a negative mtime still names a copy" {
+    let name = copy_name("a.mp4", 0, -5)
+    assert name.len() == 20
+}
+
+ // ---- pixel rate and budget ----
+
+test "pixel rate multiplies pixels by frames per second" {
+    assert pixel_rate(wide10()) == 497166336
+    assert pixel_rate(Probe { size: Size { w: 3840, h: 2160 }, fps_milli: 60000 }) == 497664000
+    assert pixel_rate(Probe { size: Size { w: 1920, h: 1080 }, fps_milli: 0 }) == 0
+}
+
+test "the budget allows exactly 1.2 thousand million pixels per second" {
+    assert fits_budget([1200000000])
+    assert !fits_budget([1200000001])
+}
+
+test "two 4K clips fit the budget and three do not" {
+    let rate = pixel_rate(wide10())
+    assert fits_budget([rate, rate])
+    assert !fits_budget([rate, rate, rate])
+}
+
+test "an empty list fits the budget" {
+    let none: [u64] = []
+    assert fits_budget(none)
+}

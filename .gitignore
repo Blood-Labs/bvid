@@ -1,0 +1,9 @@
+.ref
+.worktrees
+.blood/
+/bvid
+/bvid-gui
+/fixtures/
+*.log
+.swarm
+.harness/

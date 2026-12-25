@@ -1,0 +1,31 @@
+namespace bvnative
+
+fn shown(path: str) -> str needs { LockSys } { if Lock.is_free(path) { "free" } else { "held" } }
+
+fn shared_twice(path: str) -> str needs { LockSys } fails { LockError, std.Malformed } {
+    let before = shown(path)
+    let a = Lock.shared(path)?
+    let b = Lock.shared(path)?
+    let both = shown(path)
+    a.release()
+    let one = shown(path)
+    b.release()
+    "$before $both $one ${shown(path)}"
+}
+
+test "is free until someone holds it, and again after the last one" {
+    provide { std.sys.Host, LockSys } {
+        let t = std.r#test.TempDir.new()?
+        let path = "${t.path()}/playing.lock"
+        let seen = try { shared_twice(path)? } catch { LockError { .. } => "lock", std.Malformed { .. } => "name" }
+        t.close()?
+        assert seen == "free held held free"
+    }
+}
+
+test "a missing folder is an error, not a crash" {
+    provide { std.sys.Host, LockSys } {
+        let refused = try { let l = Lock.shared("/nonexistent/x/playing.lock")?; l.release(); false } catch { LockError { .. } => true, std.Malformed { .. } => false }
+        assert refused
+    }
+}

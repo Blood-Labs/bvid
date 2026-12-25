@@ -1,0 +1,68 @@
+/// The shared contract. Only the orchestrator edits this file.
+namespace bvcore
+
+@derive(Copy, Eq, Show)
+pub struct Rect { x: i32, y: i32, w: i32, h: i32 }
+
+@derive(Copy, Eq, Show)
+pub struct Size { w: u32, h: u32 }
+
+/// `size` is as stored. `turned` means it is shown rotated by 90 or 270 degrees. 59.94 fps is 59940.
+@derive(Eq, Show)
+pub struct Probe { size: Size, turned: bool = false, fps_milli: u32 = 0, duration_ms: u64 = 0, ten_bit: bool = false }
+
+@derive(Eq, Show)
+pub enum Mode {
+    Play { files: Vec<str>, kitty: bool, fullscreen: bool, gui: bool }
+    Copies { roots: Vec<str>, dry_run: bool, limit: u64 }
+    Saver { monitors: Vec<Rect>, seconds: u64 }
+    Wall { file: str, monitor: str }
+    Help
+    Version
+    Bad { message: str }
+}
+
+@derive(Eq, Show)
+pub struct Args { mode: Mode, plain: bool = false }
+
+@derive(Eq, Show)
+pub enum Action {
+    None
+    Quit
+    TogglePause
+    Seek { ms: i64 }
+    Volume { by: i32 }
+    Mute
+    Speed { tenths: i32 }
+    Next
+    Prev
+    Fullscreen
+    NextSub
+    NextAudio
+    ToggleHelp
+}
+
+@derive(Eq, Show)
+pub struct PlayerState {
+    title: str = ""
+    pos_ms: u64 = 0
+    len_ms: u64 = 0
+    paused: bool = false
+    muted: bool = false
+    volume: u32 = 100
+    speed_milli: u32 = 1000
+    index: u64 = 0
+    count: u64 = 1
+    decoder: str = ""
+    dropped: u64 = 0
+    size: Size = Size { w: 0, h: 0 }
+    fps_milli: u32 = 0
+    help: bool = false
+}
+
+/// `clockwise` is the saved extra rotation: 0, 90, 180 or 270.
+@derive(Eq, Show)
+pub struct Clip { path: str, clockwise: u32 = 0 }
+
+@derive(Eq, Show)
+pub struct Shown { id: u64, clip: Clip, screen: u32 }

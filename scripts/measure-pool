@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Measure six pooled players on three screens for about 20 s: one 4K original, two smaller copies.
+
+usage: scripts/measure-pool [DIR]   Build first: blood build bvbench.main -o .swarm/bvbench
+Clips are opened for reading only and never named. The temporary copy is deleted.
+"""
+from importlib.machinery import SourceFileLoader
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+if '-h' in sys.argv or '--help' in sys.argv:
+    raise SystemExit(print(__doc__))
+sys.dont_write_bytecode = True
+here = Path(__file__).resolve().parent
+measure = SourceFileLoader('measure', str(here / 'measure')).load_module()
+clip = measure.pick(Path(sys.argv[1] if len(sys.argv) > 1 else '/mnt/usb-8tb/hevin'))['landscape']
+rects = re.findall(r'(\d+)/\d+x(\d+)/\d+([+-]\d+)([+-]\d+)', subprocess.check_output(['xrandr', '--listmonitors'], text=True))
+rects = ['{}x{}{}{}'.format(*r) for r in sorted(rects, key=lambda r: int(r[2]))]
+assert len(rects) == 3, 'three screens are needed'
+smi = lambda: tuple(map(int, subprocess.check_output(['nvidia-smi', '--query-gpu=memory.used,utilization.gpu,utilization.decoder',
+                                                      '--format=csv,noheader,nounits'], text=True).split(',')))
+if os.getloadavg()[0] >= 12:
+    raise SystemExit(f'load {os.getloadavg()[0]:.0f} is too high to measure (limit 12); nothing was played')
+with tempfile.TemporaryDirectory(prefix='bvid-pool-') as folder:
+    small = folder + '/side.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda', '-noautorotate',
+                    '-t', '25', '-i', str(clip), '-map', '0:v:0', '-an', '-vf', 'scale_cuda=2048:1152', '-c:v', 'hevc_nvenc',
+                    '-profile:v', 'main10', '-b:v', '14M', '-tag:v', 'hvc1', '-f', 'mp4', small], check=True)
+    with clip.open('rb') as f:
+        while f.read(1 << 24): pass
+    time.sleep(1)
+    before, samples, began = smi()[0], [], time.monotonic()
+    run = subprocess.Popen([here.parent / '.swarm/bvbench', 'gpu', 'nvdec', *rects, small, str(clip), small],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    guard = threading.Timer(40, run.kill); guard.start()
+    while run.poll() is None:
+        samples.append((time.monotonic() - began, *smi())); time.sleep(.3)
+    guard.cancel()
+    cpu = os.times()
+    print(run.stdout.read().replace(str(clip), 'CLIP'), 'exit', run.returncode)
+    for name, lo, hi in (('three playing', 3, 8), ('slide, six loaded', 9, 12), ('after', 13, 18)):
+        part = [s for s in samples if lo <= s[0] <= hi]
+        if part:
+            print(f'{name:18} +{max(s[1] for s in part) - before} MiB  3D {sum(s[2] for s in part) // len(part)}%  decoder {sum(s[3] for s in part) // len(part)}%')
+    print(f'peak +{max(s[1] for s in samples) - before} MiB of {before} used before, processor {(cpu.children_user + cpu.children_system):.0f} s incl. copy, load {os.getloadavg()[0]:.1f}')

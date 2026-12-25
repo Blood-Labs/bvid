@@ -1,0 +1,80 @@
+/// usage: bvbench VO HWDEC RECT RECT RECT LEFT MIDDLE RIGHT
+/// BVBENCH_EXTRA sets hwdec-extra-frames (default 6), BVBENCH_SWAP opengl-swapinterval (default 1).
+/// Plays 8 s, slides once for 0.75 s, then plays 8 s more, and prints the frames each player dropped.
+namespace bvbench
+
+priv fn play_pool(a: [str]) -> str needs { bvnative.MpvSys, bvnative.XSys, std.Unsafe, std.sys.Clock, std.sys.Env } fails { bvnative.NoDisplay, bvnative.MpvError, std.Malformed } {
+    let s = bvnative.Screen.open()?
+    let rects: Vec<bvcore.Rect> = []
+    for i in 2..5 { if bvcore.parse_rect(a[i]) is .Some(r) { rects.push(r) } }
+    let slots: Vec<u64> = []
+    let pool: Vec<bvnative.Player> = []
+    for i in 0..3 {
+        let r = rects[i]
+        let top = s.cover(r.x, r.y, r.w.to_u32(), r.h.to_u32(), false)
+        for x in [0i32, -r.w] {
+            let win = s.child(top, x, 0, r.w.to_u32(), r.h.to_u32())
+            slots.push(win)
+            let vo = a[0].clone()
+            let hwdec = a[1].clone()
+            let id = "$win"
+            let extra = std.sys.Env.var("BVBENCH_EXTRA") ?? "6"
+            let swap = std.sys.Env.var("BVBENCH_SWAP") ?? "1"
+            let player = bvnative.Player.open([
+                ("wid", id), ("vo", vo), ("gpu-api", "opengl"), ("hwdec", hwdec), ("hwdec-extra-frames", extra), ("opengl-swapinterval", swap), ("config", "no"), ("aid", "no"), ("osc", "no")
+                ("loop-file", "inf"), ("stop-screensaver", "no"), ("input-default-bindings", "no"), ("input-vo-keyboard", "no"), ("cursor-autohide", "always")
+            ])?
+            pool.push(player)
+        }
+    }
+    for i in 0..3 { pool[i * 2].command(["loadfile", a[5 + i].clone()])? }
+    std.sys.Clock.sleep(std.time.millis(2000))
+    let first = counts(pool.view_of())
+    std.sys.Clock.sleep(std.time.millis(6500))
+    for i in 0..3 {
+        pool[i * 2 + 1].set("pause", "yes")?
+        pool[i * 2 + 1].command(["loadfile", a[5 + i].clone()])?
+    }
+    std.sys.Clock.sleep(std.time.millis(1500))
+    let settled = counts(pool.view_of())
+    for i in 0..3 { pool[i * 2 + 1].command(["set", "pause", "no"])? }
+    let start = std.sys.Clock.now() / 1000000
+    let p: f64 = 0.0
+    while p < 1.0 {
+        p = bvcore.slide_progress(std.sys.Clock.now() / 1000000, start)
+        for i in 0..3 {
+            s.move_to(slots[i * 2], bvcore.window_x(rects[i].w, p, false), 0)
+            s.move_to(slots[i * 2 + 1], bvcore.window_x(rects[i].w, p, true), 0)
+        }
+        s.flush()
+        std.sys.Clock.sleep(std.time.millis(16))
+    }
+    for i in 0..3 { pool[i * 2].command(["stop"])? }
+    std.sys.Clock.sleep(std.time.millis(300))
+    let slid = counts(pool.view_of())
+    std.sys.Clock.sleep(std.time.millis(7000))
+    let last = counts(pool.view_of())
+    let used = "${pool[1].get("hwdec-current") ?? "?"} ${pool[3].get("hwdec-current") ?? "?"} ${pool[5].get("hwdec-current") ?? "?"}"
+    for one in move pool { one.close() }
+    s.close()
+    "decoder $used\nstart   $first\nsettled $settled\nslid    $slid\nend     $last"
+}
+
+/// Dropped frames per player: left, left spare, middle, middle spare, right, right spare.
+priv fn counts(pool: [bvnative.Player]) -> str needs { bvnative.MpvSys } {
+    let out = ""
+    for i in 0..pool.len() { out.push("${pool[i].get("frame-drop-count") ?? "-"}+${pool[i].get("decoder-frame-drop-count") ?? "-"} ") }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, bvnative.MpvSys, bvnative.XSys, std.Unsafe } {
+        let args = std.os.args()
+        if args.len() != 8 { std.sys.Stdio.eprintln("usage: bvbench VO HWDEC RECT RECT RECT LEFT MIDDLE RIGHT"); return 2 }
+        try { std.sys.Stdio.eprintln(play_pool(args.view_of())?); 0 } catch {
+            bvnative.NoDisplay { .. } => { std.sys.Stdio.eprintln("no display"); 3 }
+            bvnative.MpvError { what, code } => { std.sys.Stdio.eprintln("mpv: $what $code"); 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("bad name"); 2 }
+        }
+    }
+}

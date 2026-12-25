@@ -1,0 +1,39 @@
+namespace bvid
+
+/// The value mpv ends up with: the last one set.
+fn chosen(o: [(str, str)], name: str) -> str {
+    let out = ""
+    for (k, v) in o { if k == name { out = v.clone() } }
+    out
+}
+
+test "a window decodes on the graphics card and keeps the user's settings" {
+    let o = play_options(false, true, 24, "")
+    assert chosen(o.view_of(), "hwdec") == "nvdec"
+    assert chosen(o.view_of(), "config") == "yes"
+    assert chosen(o.view_of(), "fullscreen") == "yes"
+    assert chosen(o.view_of(), "vo") == "gpu-next"
+    assert chosen(o.view_of(), "gpu-api") == "vulkan"
+    assert chosen(o.view_of(), "vulkan-swap-mode") == ""
+    assert chosen(o.view_of(), "idle") == "once"
+}
+
+test "kitty leaves three rows for the controls" {
+    let o = play_options(true, false, 40, "")
+    assert chosen(o.view_of(), "vo") == "kitty"
+    assert chosen(o.view_of(), "vo-kitty-rows") == "37"
+    assert chosen(play_options(true, false, 0, "").view_of(), "vo-kitty-rows") == "2"
+}
+
+test "the test output needs no graphics card" {
+    let o = play_options(false, false, 24, "null")
+    assert chosen(o.view_of(), "vo") == "null"
+    assert chosen(o.view_of(), "hwdec") == "no"
+}
+
+test "keys become mpv commands" {
+    assert mpv_command(.Seek { ms: -60000 }) == ["seek", "-60"]
+    assert mpv_command(.Speed { tenths: -1 }) == ["add", "speed", "-0.1"]
+    assert mpv_command(.Quit) == ["quit"]
+    assert mpv_command(.ToggleHelp).is_empty()
+}

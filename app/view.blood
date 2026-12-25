@@ -1,0 +1,147 @@
+/// The terminal controls and their keys.
+namespace bvid
+
+/// Keys are Unicode scalars or the terminal's `KEY_*` codes, so the arrows match both.
+priv const XK_LEFT: u32 = 65361u32
+priv const XK_RIGHT: u32 = 65363u32
+priv const XK_UP: u32 = 65362u32
+priv const XK_DOWN: u32 = 65364u32
+
+/// One line per key, each short enough to fit 40 columns.
+priv const HELP: [str; 12] = [
+    "space p pause",
+    "left right 5s",
+    "down up 60s",
+    "9 0 volume",
+    "m mute",
+    "[ ] speed",
+    "< > prev next",
+    "f fullscreen",
+    "j subtitle",
+    "# audio",
+    "? help",
+    "q quit",
+]
+
+/// `mm:ss`, or `h:mm:ss` past an hour. Rounded down to whole seconds.
+priv fn clock(ms: u64) -> str {
+    let total: u64 = ms / 1000u64
+    let hours: u64 = total / 3600u64
+    let mins: u64 = (total / 60u64) % 60u64
+    let secs: u64 = total % 60u64
+    let out: str = ""
+    if hours > 0u64 {
+        out.push("$hours:")
+        std.text.push_u64_pad_start(mut out, mins, 2u64, std.text.Char(48u32))
+        out.push(":")
+    } else {
+        out.push("$mins:")
+    }
+    std.text.push_u64_pad_start(mut out, secs, 2u64, std.text.Char(48u32))
+    out
+}
+
+/// `59.94 fps` from 59940, and `-- fps` when the frame rate is unknown.
+priv fn fps_text(milli: u32) -> str {
+    if milli == 0u32 { return "-- fps" }
+    let whole: u32 = milli / 1000u32
+    let frac: u32 = (milli % 1000u32) / 10u32
+    let out: str = ""
+    out.push("$whole.")
+    std.text.push_u64_pad_start(mut out, frac.to_u64(), 2u64, std.text.Char(48u32))
+    out.push(" fps")
+    out
+}
+
+/// `1.5x` from 1500, rounded to one decimal.
+priv fn speed_text(milli: u32) -> str {
+    let tenths: u64 = (milli.to_u64() + 50u64) / 100u64
+    let whole: u64 = tenths / 10u64
+    let frac: u64 = tenths % 10u64
+    "${whole}.${frac}x"
+}
+
+/// How far through the clip the bar is, in permille. A zero length is empty; past the end is full.
+priv fn bar_permille(pos_ms: u64, len_ms: u64) -> u16 {
+    if len_ms == 0u64 { return 0u16 }
+    if pos_ms >= len_ms { return 1000u16 }
+    // Milliseconds can be huge in a malformed probe; fall back to a float rather than trap.
+    let pm: u64 = try {
+        std.u64.checked_mul(pos_ms, 1000u64)? / len_ms
+    } catch {
+        std.Overflow { .. } => (pos_ms.to_f64() / len_ms.to_f64() * 1000.0f64).to_u64(),
+    }
+    pm.to_u16()
+}
+
+/// The decoder, with the processor path called out as the fault it is.
+priv fn decoder_text(decoder: str) -> str {
+    if decoder == "no" { return "processor decoding" }
+    if decoder.len() == 0u64 { return "?" }
+    decoder.clone()
+}
+
+pub fn key_action(code: u32, mods: u8) -> bvcore.Action {
+    // A chord belongs to the terminal or the window manager, not to the player.
+    if (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) != 0u8 {
+        return bvcore.Action.None
+    }
+    // Shifted letters carry their upper-case scalar; the key is the same key.
+    let c: u32 = if code >= 65u32 && code <= 90u32 { code + 32u32 } else { code }
+    if c == 32u32 || c == 112u32 { return bvcore.Action.TogglePause }
+    if c == terminal.KEY_LEFT || c == XK_LEFT { return bvcore.Action.Seek { ms: -5000i64 } }
+    if c == terminal.KEY_RIGHT || c == XK_RIGHT { return bvcore.Action.Seek { ms: 5000i64 } }
+    if c == terminal.KEY_DOWN || c == XK_DOWN { return bvcore.Action.Seek { ms: -60000i64 } }
+    if c == terminal.KEY_UP || c == XK_UP { return bvcore.Action.Seek { ms: 60000i64 } }
+    if c == 57u32 { return bvcore.Action.Volume { by: -2i32 } }
+    if c == 48u32 { return bvcore.Action.Volume { by: 2i32 } }
+    if c == 109u32 { return bvcore.Action.Mute }
+    if c == 91u32 { return bvcore.Action.Speed { tenths: -1i32 } }
+    if c == 93u32 { return bvcore.Action.Speed { tenths: 1i32 } }
+    if c == 60u32 { return bvcore.Action.Prev }
+    if c == 62u32 { return bvcore.Action.Next }
+    if c == 102u32 { return bvcore.Action.Fullscreen }
+    if c == 106u32 { return bvcore.Action.NextSub }
+    if c == 35u32 { return bvcore.Action.NextAudio }
+    if c == 63u32 { return bvcore.Action.ToggleHelp }
+    if c == 113u32 { return bvcore.Action.Quit }
+    bvcore.Action.None
+}
+
+pub fn draw(s: bvcore.PlayerState, mut v: tui.View<u32>) {
+    v.col(width: .Fill, height: .Fill) { mut v =>
+        // Line 1: the title, cut to fit, and which file of how many.
+        v.row(width: .Fill) { mut v =>
+            v.text_untrusted(s.title, width: .Fill, bold: true, foreground: tui.Color.ansi(12u8))
+            v.text(" ${s.index + 1u64}/${s.count}", foreground: tui.Color.ansi(8u8))
+        }
+        // Line 2: play state, both clocks, and a bar across the rest of the row.
+        v.row(width: .Fill) { mut v =>
+            let state_text: str = if s.paused { "PAUSE" } else { "PLAY" }
+            let state_pen: tui.Color = if s.paused { tui.Color.ansi(3u8) } else { tui.Color.ansi(2u8) }
+            v.text(state_text, bold: true, foreground: state_pen)
+            v.text(" ${clock(s.pos_ms)} / ${clock(s.len_ms)} ")
+            v.progress(width: .Fill, permille: bar_permille(s.pos_ms, s.len_ms), foreground: tui.Color.ansi(6u8), track_color: tui.Color.ansi(8u8))
+        }
+        // Line 3: volume, speed, picture, frame rate, decoder and dropped frames.
+        v.row(width: .Fill) { mut v =>
+            let volume: str = if s.muted { "muted" } else { "vol ${s.volume}%" }
+            v.text("${volume} | ${speed_text(s.speed_milli)} | ${s.size.w}x${s.size.h} | ${fps_text(s.fps_milli)} | ", dim: true)
+            let soft: bool = s.decoder == "no"
+            if soft {
+                v.text(decoder_text(s.decoder), foreground: tui.Color.ansi(1u8), bold: true)
+            } else {
+                v.text(decoder_text(s.decoder), dim: true)
+            }
+            v.text(" | ${s.dropped} dropped", dim: true)
+        }
+        // Help: one short line per key, so nothing wraps.
+        if s.help {
+            v.col(width: .Fill) { mut v =>
+                for i in 0..HELP.len() {
+                    v.text(HELP[i], dim: true)
+                }
+            }
+        }
+    }
+}

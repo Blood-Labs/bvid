@@ -1,0 +1,20 @@
+/// `bvid`: the video player.
+namespace bvid
+
+const VERSION: str = "bvid 0.1.0"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, bvnative.MpvSys, bvnative.LockSys, std.Unsafe } {
+        let args = bvcore.parse_args(std.os.args().view_of())
+        let status: i32 = match args.mode {
+            .Help => { std.sys.Stdio.eprintln(bvcore.help_text()); 0 }
+            .Version => { std.sys.Stdio.eprintln(VERSION); 0 }
+            .Bad { message } => { say(args.plain, MARK_BAD, message); 2 }
+            .Copies { roots, dry_run, limit } => run_copies(roots.view_of(), dry_run, limit, args.plain)
+            .Play { gui: true, .. } => { say(args.plain, MARK_BAD, "--gui is not built yet"); 3 }
+            .Play { files, kitty, fullscreen, .. } => run_play(files.view_of(), kitty, fullscreen, args.plain)
+            .Saver { .. } | .Wall { .. } => { say(args.plain, MARK_BAD, "not built yet"); 3 }
+        }
+        status.to_u8()
+    }
+}

@@ -1,0 +1,205 @@
+/// Keys and terminal controls for `bvid`.
+namespace bvid
+
+priv fn shot(s: bvcore.PlayerState, cols: u16, rows: u16) -> tui.TestApp<u32> {
+    let app: tui.TestApp<u32> = tui.TestApp.new<u32>(cols, rows)
+    let _ = app.draw { mut v => draw(s, mut v) }
+    app
+}
+
+priv fn state() -> bvcore.PlayerState {
+    bvcore.PlayerState {
+        title: "Big Buck Bunny.mkv",
+        pos_ms: 12_000u64,
+        len_ms: 220_000u64,
+        volume: 100u32,
+        speed_milli: 1500u32,
+        index: 1u64,
+        count: 5u64,
+        decoder: "nvdec",
+        dropped: 7u64,
+        size: bvcore.Size { w: 1920u32, h: 1080u32 },
+        fps_milli: 59940u32,
+    }
+}
+
+test "space and p toggle pause" {
+    assert key_action(32u32, 0u8) == bvcore.Action.TogglePause
+    assert key_action(112u32, 0u8) == bvcore.Action.TogglePause
+    assert key_action(80u32, 1u8) == bvcore.Action.TogglePause
+}
+
+test "arrows seek five seconds and sixty seconds" {
+    assert key_action(terminal.KEY_LEFT, 0u8) == bvcore.Action.Seek { ms: -5000i64 }
+    assert key_action(terminal.KEY_RIGHT, 0u8) == bvcore.Action.Seek { ms: 5000i64 }
+    assert key_action(terminal.KEY_DOWN, 0u8) == bvcore.Action.Seek { ms: -60000i64 }
+    assert key_action(terminal.KEY_UP, 0u8) == bvcore.Action.Seek { ms: 60000i64 }
+    assert key_action(65361u32, 0u8) == bvcore.Action.Seek { ms: -5000i64 }
+    assert key_action(65363u32, 0u8) == bvcore.Action.Seek { ms: 5000i64 }
+}
+
+test "nine and zero change volume by two" {
+    assert key_action(57u32, 0u8) == bvcore.Action.Volume { by: -2i32 }
+    assert key_action(48u32, 0u8) == bvcore.Action.Volume { by: 2i32 }
+}
+
+test "m mutes and brackets change speed by a tenth" {
+    assert key_action(109u32, 0u8) == bvcore.Action.Mute
+    assert key_action(91u32, 0u8) == bvcore.Action.Speed { tenths: -1i32 }
+    assert key_action(93u32, 0u8) == bvcore.Action.Speed { tenths: 1i32 }
+}
+
+test "angle brackets step to the previous and next file" {
+    assert key_action(60u32, 0u8) == bvcore.Action.Prev
+    assert key_action(62u32, 0u8) == bvcore.Action.Next
+}
+
+test "f j hash and question run their own actions" {
+    assert key_action(102u32, 0u8) == bvcore.Action.Fullscreen
+    assert key_action(106u32, 0u8) == bvcore.Action.NextSub
+    assert key_action(35u32, 0u8) == bvcore.Action.NextAudio
+    assert key_action(63u32, 0u8) == bvcore.Action.ToggleHelp
+}
+
+test "q quits and escape does nothing" {
+    assert key_action(113u32, 0u8) == bvcore.Action.Quit
+    assert key_action(27u32, 0u8) == bvcore.Action.None
+    assert key_action(65307u32, 0u8) == bvcore.Action.None
+}
+
+test "control alt and super leave keys alone" {
+    assert key_action(112u32, terminal.MOD_CTRL) == bvcore.Action.None
+    assert key_action(109u32, terminal.MOD_ALT) == bvcore.Action.None
+    assert key_action(102u32, terminal.MOD_SUPER) == bvcore.Action.None
+    assert key_action(122u32, 0u8) == bvcore.Action.None
+    assert key_action(terminal.KEY_F1, 0u8) == bvcore.Action.None
+}
+
+test "draw shows the title and a one-based position" {
+    let app: tui.TestApp<u32> = shot(state(), 60u16, 6u16)
+    assert app.contains("Big Buck Bunny.mkv")
+    assert app.contains("2/5")
+    assert app.row(0u64).contains("Big Buck Bunny.mkv")
+}
+
+test "draw shows the play state and the clock" {
+    let playing: tui.TestApp<u32> = shot(state(), 60u16, 6u16)
+    assert playing.contains("PLAY")
+    assert playing.contains("0:12 / 3:40")
+    let paused_state: bvcore.PlayerState = bvcore.PlayerState { title: "x", paused: true, pos_ms: 3_723_000u64, len_ms: 7_200_000u64 }
+    let paused: tui.TestApp<u32> = shot(paused_state, 60u16, 6u16)
+    assert paused.contains("PAUSE")
+    assert paused.contains("1:02:03")
+    assert paused.contains("2:00:00")
+}
+
+test "draw shows volume speed size fps decoder and dropped frames" {
+    let app: tui.TestApp<u32> = shot(state(), 80u16, 6u16)
+    assert app.contains("vol 100%")
+    assert app.contains("1.5x")
+    assert app.contains("1920x1080")
+    assert app.contains("59.94 fps")
+    assert app.contains("nvdec")
+    assert app.contains("7 dropped")
+}
+
+test "a muted player says muted and an unknown fps is a dash" {
+    let muted_state: bvcore.PlayerState = bvcore.PlayerState { title: "x", muted: true, speed_milli: 1000u32, fps_milli: 0u32 }
+    let app: tui.TestApp<u32> = shot(muted_state, 80u16, 6u16)
+    assert app.contains("muted")
+    assert !app.contains("vol 100%")
+    assert app.contains("1.0x")
+    assert app.contains("-- fps")
+}
+
+test "processor decoding is named in red" {
+    let soft_state: bvcore.PlayerState = bvcore.PlayerState { title: "x", decoder: "no" }
+    let app: tui.TestApp<u32> = shot(soft_state, 80u16, 6u16)
+    assert app.contains("processor decoding")
+    assert !app.contains("nvdec")
+    assert app.ansi_str().contains(";1;31mprocessor decoding")
+    let empty_state: bvcore.PlayerState = bvcore.PlayerState { title: "x", decoder: "" }
+    let empty: tui.TestApp<u32> = shot(empty_state, 40u16, 6u16)
+    assert empty.contains("?")
+}
+
+test "the key list appears only when help is on" {
+    let off: tui.TestApp<u32> = shot(state(), 60u16, 20u16)
+    assert !off.contains("q quit")
+    assert !off.contains("f fullscreen")
+    let on_state: bvcore.PlayerState = state()
+    on_state.help = true
+    let on: tui.TestApp<u32> = shot(on_state, 60u16, 20u16)
+    assert on.contains("q quit")
+}
+
+test "help draws the key list" {
+    let help_state: bvcore.PlayerState = bvcore.PlayerState { title: "x", help: true }
+    let app: tui.TestApp<u32> = shot(help_state, 40u16, 20u16)
+    assert app.contains("space p pause")
+    assert app.contains("left right 5s")
+    assert app.contains("down up 60s")
+    assert app.contains("9 0 volume")
+    assert app.contains("m mute")
+    assert app.contains("[ ] speed")
+    assert app.contains("< > prev next")
+    assert app.contains("f fullscreen")
+    assert app.contains("j subtitle")
+    assert app.contains("# audio")
+    assert app.contains("? help")
+    assert app.contains("q quit")
+}
+
+test "forty columns never wrap and a long title is cut" {
+    let long_state: bvcore.PlayerState = bvcore.PlayerState { title: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", count: 1u64 }
+    let app: tui.TestApp<u32> = shot(long_state, 40u16, 6u16)
+    assert app.contains("…")
+    assert app.row(0u64).char_count() <= 40u64
+    assert !app.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert app.row(1u64).contains("PLAY")
+    for i in 0..6u64 {
+        assert app.row(i).char_count() <= 40u64
+    }
+}
+
+test "a file name cannot smuggle terminal escapes" {
+    let hostile: bvcore.PlayerState = bvcore.PlayerState { title: "\u{1b}[31mred\u{1b}[0m\u{202e}name.mp4" }
+    let app: tui.TestApp<u32> = shot(hostile, 40u16, 6u16)
+    assert app.contains("redname.mp4")
+    assert app.row(0u64).char_count() <= 40u64
+}
+
+test "extreme values still draw" {
+    let huge: bvcore.PlayerState = bvcore.PlayerState {
+        title: "",
+        pos_ms: 9_223_372_036_854_775_807u64,
+        len_ms: 18_446_744_073_709_551_615u64,
+        volume: 4_294_967_295u32,
+        speed_milli: 4_294_967_295u32,
+        dropped: 18_446_744_073_709_551_615u64,
+        fps_milli: 4_294_967_295u32,
+    }
+    let app: tui.TestApp<u32> = shot(huge, 120u16, 6u16)
+    assert app.contains("1/1")
+    assert app.contains("vol 4294967295%")
+    assert app.contains("4294967.3x")
+    assert app.contains("4294967.29 fps")
+    assert app.contains("18446744073709551615 dropped")
+    assert app.row(1u64).char_count() == 120u64
+}
+
+test "the bar fills the row and follows the position" {
+    let empty_state: bvcore.PlayerState = bvcore.PlayerState { title: "x", pos_ms: 0u64, len_ms: 220_000u64 }
+    let empty: tui.TestApp<u32> = shot(empty_state, 40u16, 6u16)
+    assert !empty.contains("█")
+    assert empty.row(1u64).char_count() == 40u64
+    let done_state: bvcore.PlayerState = bvcore.PlayerState { title: "x", pos_ms: 220_000u64, len_ms: 220_000u64 }
+    let done: tui.TestApp<u32> = shot(done_state, 40u16, 6u16)
+    assert done.contains("█")
+    let past_state: bvcore.PlayerState = bvcore.PlayerState { title: "x", pos_ms: 300_000u64, len_ms: 220_000u64 }
+    let past: tui.TestApp<u32> = shot(past_state, 40u16, 6u16)
+    assert past.contains("█")
+    let unknown_state: bvcore.PlayerState = bvcore.PlayerState { title: "x", pos_ms: 12_000u64, len_ms: 0u64 }
+    let unknown: tui.TestApp<u32> = shot(unknown_state, 40u16, 6u16)
+    assert !unknown.contains("█")
+}

@@ -1,0 +1,197 @@
+/// Tests for the clip conveyor.
+namespace bvcore
+
+fn clip(path: str) -> Clip { Clip { path: path.clone(), clockwise: 0 } }
+
+fn conveyor(paths: [str], seed: u64) -> Conveyor {
+    let clips: Vec<Clip> = []
+    for p in paths { clips.push(clip(p)) }
+    Conveyor.new(move clips, seed)
+}
+
+fn must_pick(mut c: Conveyor) -> Clip {
+    match c.pick() {
+        .Some(v) => v
+        .None => { assert false; clip("") }
+    }
+}
+
+test "new keeps the clips and starts with nothing shown" {
+    let c = conveyor(["a", "b", "c"], 7)
+    assert c.clips.len() == 3
+    assert c.shown.is_empty()
+    assert c.last == ""
+    assert c.sequence == 0
+    assert c.slide_start_ms == 0
+}
+
+test "pick returns none only when no clips remain" {
+    let c = conveyor([], 7)
+    assert c.pick().is_none()
+}
+
+test "pick never repeats the last clip" (seed: u64) {
+    let c = conveyor(["a", "b", "c"], seed)
+    let first = must_pick(mut c)
+    let second = must_pick(mut c)
+    assert first.path != second.path
+}
+
+test "pick avoids a clip that is on screen" {
+    let c = conveyor(["a", "b"], 3)
+    c.enter(clip("a"), 0)
+    match c.pick() {
+        .Some(v) => assert v.path == "b"
+        .None => assert false
+    }
+}
+
+test "pick falls back to an on-screen clip when it is the only one" {
+    let c = conveyor(["a"], 1)
+    c.enter(clip("a"), 0)
+    match c.pick() {
+        .Some(v) => assert v.path == "a"
+        .None => assert false
+    }
+}
+
+test "pick falls back to the last clip when it is the only one" {
+    let c = conveyor(["a"], 1)
+    assert must_pick(mut c).path == "a"
+    assert must_pick(mut c).path == "a"
+}
+
+test "enter gives rising ids and keeps the screen" {
+    let c = conveyor(["a", "b", "c"], 1)
+    let one = c.enter(clip("a"), 0)
+    let two = c.enter(clip("b"), 2)
+    assert one == 1
+    assert two == 2
+    assert c.shown.len() == 2
+    assert c.shown[0].id == one
+    assert c.shown[0].screen == 0
+    assert c.shown[1].id == two
+    assert c.shown[1].screen == 2
+    assert c.sequence == 2
+}
+
+test "slide moves each clip one screen right" {
+    let c = conveyor(["a", "b", "c"], 1)
+    c.enter(clip("a"), 0)
+    c.enter(clip("b"), 1)
+    c.slide(1000)
+    assert c.shown.len() == 2
+    assert c.shown[0].screen == 1
+    assert c.shown[1].screen == 2
+}
+
+test "slide removes clips past the last screen" {
+    let c = conveyor(["a"], 1)
+    c.enter(clip("a"), 0)
+    c.slide(100)
+    assert c.shown.len() == 1
+    assert c.shown[0].screen == 1
+    c.slide(200)
+    assert c.shown.len() == 1
+    assert c.shown[0].screen == 2
+    c.slide(300)
+    assert c.shown.is_empty()
+}
+
+test "slide records when it started" {
+    let c = conveyor([], 1)
+    c.slide(4200)
+    assert c.slide_start_ms == 4200
+}
+
+test "slide_progress runs from 0 to 1 over 750 ms" {
+    assert slide_progress(1000, 1000) == 0.0
+    assert slide_progress(1375, 1000) == 0.5
+    assert slide_progress(1750, 1000) == 1.0
+    assert slide_progress(9999, 1000) == 1.0
+    assert slide_progress(900, 1000) == 0.0
+    let p = slide_progress(1500, 1000)
+    assert p > 0.6 && p < 0.7
+}
+
+test "the incoming window runs from the left edge to the screen" {
+    assert window_x(1920, 0.0, true) == -1920
+    assert window_x(1920, 0.5, true) == -960
+    assert window_x(1920, 1.0, true) == 0
+}
+
+test "the outgoing window leaves to the right" {
+    assert window_x(1920, 0.0, false) == 0
+    assert window_x(1920, 0.5, false) == 960
+    assert window_x(1920, 1.0, false) == 1920
+}
+
+test "the two windows never overlap and never leave a gap" {
+    let widths: [i32; 6] = [0, 1, 1919, 1920, 1921, 3840]
+    for w in widths {
+        for i in 0..21 {
+            let p = i.to_f64() / 20.0
+            assert window_x(w, p, false) - window_x(w, p, true) == w
+        }
+    }
+}
+
+test "window positions stay at the edges outside the slide" {
+    assert window_x(1000, -0.5, true) == -1000
+    assert window_x(1000, -0.5, false) == 0
+    assert window_x(1000, 1.5, true) == 0
+    assert window_x(1000, 1.5, false) == 1000
+}
+
+test "start_position adds the lead time" {
+    assert start_position(1000, 500, 10000) == 1500
+    assert start_position(0, 0, 10000) == 0
+}
+
+test "start_position wraps at the end" {
+    assert start_position(9000, 2000, 10000) == 1000
+    assert start_position(9000, 1000, 10000) == 0
+    assert start_position(10, 5, 10) == 5
+}
+
+test "start_position is zero when the clip has no length" {
+    assert start_position(5000, 5000, 0) == 0
+    assert start_position(0, 0, 0) == 0
+}
+
+test "drop_clip removes it from both the picks and the screens" {
+    let c = conveyor(["a", "b"], 1)
+    c.enter(clip("a"), 0)
+    c.drop_clip("a")
+    assert c.clips.len() == 1
+    assert c.shown.is_empty()
+    match c.pick() {
+        .Some(v) => assert v.path == "b"
+        .None => assert false
+    }
+}
+
+test "drop_clip ignores an unknown path" {
+    let c = conveyor(["a", "b"], 1)
+    c.drop_clip("zzz")
+    assert c.clips.len() == 2
+}
+
+test "drop_clip leaves the clips that remain on screen" {
+    let c = conveyor(["a", "b"], 1)
+    c.enter(clip("a"), 0)
+    c.enter(clip("b"), 2)
+    c.drop_clip("a")
+    assert c.clips.len() == 1
+    assert c.shown.len() == 1
+    assert c.shown[0].clip.path == "b"
+}
+
+test "with every clip on screen, the last one is still not repeated" (seed: u64) {
+    let c = Conveyor.new([Clip { path: "a" }, Clip { path: "b" }, Clip { path: "c" }], seed)
+    for screen in 0..3 {
+        if c.pick() is .Some(clip) { let _ = c.enter(clip, screen.to_u32()) }
+    }
+    let before = c.last.clone()
+    assert c.pick() is .Some(next) && next.path != before
+}

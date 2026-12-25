@@ -1,0 +1,257 @@
+/// Reads the command line.
+namespace bvcore
+
+/// Which command the first word selects. `wall`, `saver` and `copies` are commands only there.
+@derive(Copy, Eq)
+priv enum Kind {
+    Play
+    Wall
+    Saver
+    Copies
+}
+
+pub fn parse_args(argv: [str]) -> Args {
+    let kind: Kind = kind_of(argv)
+    let n: u64 = argv.len()
+    let plain: bool = false
+    let help: bool = false
+    let version: bool = false
+    // `--help` and `--version` win over any later error, but only before the `--` separator.
+    let i: u64 = 0u64
+    while i < n {
+        let s: str = argv[i]
+        if s == "--" { break }
+        if s == "--plain" { plain = true }
+        if s == "--help" { help = true }
+        if s == "--version" { version = true }
+        i += 1u64
+    }
+    if help { return Args { mode: .Help, plain } }
+    if version { return Args { mode: .Version, plain } }
+
+    let kitty: bool = false
+    let fullscreen: bool = false
+    let gui: bool = false
+    let dry_run: bool = false
+    let limit: u64 = 0u64
+    let seconds: u64 = 0u64
+    let monitors: Vec<Rect> = Vec.new<Rect>()
+    let monitor: str = ""
+    let files: Vec<str> = Vec.new<str>()
+    let roots: Vec<str> = Vec.new<str>()
+    let wall_file: str = ""
+    let wall_set: bool = false
+    let after_dash: bool = false
+    let error: str = ""
+    let i: u64 = if kind is .Play { 0u64 } else { 1u64 }
+    while i < n && error.is_empty() {
+        let arg: str = argv[i]
+        let step: u64 = 1u64
+        if !after_dash && arg == "--" {
+            after_dash = true
+        } else if !after_dash && arg == "--plain" {
+            plain = true
+        } else if !after_dash && arg == "--kitty" {
+            if kind is .Play { kitty = true } else { error = "unknown flag: --kitty" }
+        } else if !after_dash && arg == "--fullscreen" {
+            if kind is .Play { fullscreen = true } else { error = "unknown flag: --fullscreen" }
+        } else if !after_dash && arg == "--gui" {
+            if kind is .Play { gui = true } else { error = "unknown flag: --gui" }
+        } else if !after_dash && arg == "--dry-run" {
+            if kind is .Copies { dry_run = true } else { error = "unknown flag: --dry-run" }
+        } else if !after_dash && arg == "--limit" {
+            if !(kind is .Copies) {
+                error = "unknown flag: --limit"
+            } else if i + 1u64 >= n {
+                error = "missing value for --limit"
+            } else {
+                let raw: str = argv[i + 1u64]
+                if parse_count(raw) is .Some(v) {
+                    limit = v
+                    step = 2u64
+                } else {
+                    error = "invalid number for --limit: '${raw}'"
+                }
+            }
+        } else if !after_dash && arg == "--seconds" {
+            if !(kind is .Saver) {
+                error = "unknown flag: --seconds"
+            } else if i + 1u64 >= n {
+                error = "missing value for --seconds"
+            } else {
+                let raw: str = argv[i + 1u64]
+                if parse_count(raw) is .Some(v) {
+                    seconds = v
+                    step = 2u64
+                } else {
+                    error = "invalid number for --seconds: '${raw}'"
+                }
+            }
+        } else if !after_dash && arg == "--monitors" {
+            if !(kind is .Saver) {
+                error = "unknown flag: --monitors"
+            } else if i + 1u64 >= n {
+                error = "missing value for --monitors"
+            } else {
+                let raw: str = argv[i + 1u64]
+                if parse_monitor_list(raw) is .Some(v) {
+                    monitors = v
+                    step = 2u64
+                } else {
+                    error = "invalid monitor geometry list: '${raw}'"
+                }
+            }
+        } else if !after_dash && arg == "--monitor" {
+            if !(kind is .Wall) {
+                error = "unknown flag: --monitor"
+            } else if i + 1u64 >= n {
+                error = "missing value for --monitor"
+            } else {
+                monitor = argv[i + 1u64].clone()
+                step = 2u64
+            }
+        } else if !after_dash && arg.starts_with("-") && arg != "-" {
+            error = "unknown flag: ${arg}"
+        } else if kind is .Wall {
+            if wall_set {
+                error = "wall takes one file"
+            } else {
+                wall_set = true
+                wall_file = arg.clone()
+            }
+        } else if kind is .Saver {
+            error = "saver takes no file arguments"
+        } else if kind is .Copies {
+            roots.push(arg.clone())
+        } else {
+            files.push(arg.clone())
+        }
+        i += step
+    }
+
+    if (kind is .Play) && error.is_empty() && files.is_empty() { error = "no file to play" }
+    if (kind is .Play) && error.is_empty() && kitty && gui { error = "--kitty and --gui cannot be used together" }
+    if (kind is .Wall) && error.is_empty() && !wall_set { error = "no file for the wallpaper" }
+    if (kind is .Saver) && error.is_empty() && monitors.len() != 3u64 { error = "saver needs exactly three monitors" }
+    if (kind is .Copies) && error.is_empty() && roots.is_empty() { error = "copies needs at least one directory" }
+    if !error.is_empty() { return Args { mode: .Bad { message: error }, plain } }
+
+    let mode: Mode = if kind is .Play {
+        .Play { files, kitty, fullscreen, gui }
+    } else if kind is .Wall {
+        .Wall { file: wall_file, monitor }
+    } else if kind is .Saver {
+        .Saver { monitors, seconds }
+    } else {
+        .Copies { roots, dry_run, limit }
+    }
+    Args { mode, plain }
+}
+
+pub fn help_text() -> str {
+    "usage: bvid [FLAGS] FILE...\n       bvid wall [--monitor NAME] FILE\n       bvid saver --monitors A,B,C [--seconds N]\n       bvid copies [--dry-run] [--limit N] DIR...\n\nPlays video in its own window. With no terminal only the window opens.\n\nFLAGS\n  --kitty        play inside the terminal instead of a window\n  --fullscreen   start fullscreen\n  --gui          add bvid's own window controls\n  --plain        plain messages, without the symbols\n  --help         show this help\n  --version      show the version\n  --             everything after this is a file\n\nwall   --monitor NAME    screen to cover; the primary one by default\nsaver  --monitors A,B,C  three WxH+X+Y geometries\n       --seconds N       play time; 0 means no limit\ncopies --dry-run         print what would be made, write nothing\n       --limit N         stop after N copies; 0 means no limit\n\nexit status: 0 done; 1 playback failed; 2 bad usage; 3 cannot start\n"
+}
+
+pub fn parse_rect(s: str) -> Option<Rect> {
+    let xat: u64 = s.find("x") ?? return .None
+    let w: u64 = parse_digits(s, 0u64, xat) ?? return .None
+    if w == 0u64 || w > std.i32.MAX.to_u64() { return .None }
+    let hend: u64 = digit_end(s, xat + 1u64)
+    let h: u64 = parse_digits(s, xat + 1u64, hend) ?? return .None
+    if h == 0u64 || h > std.i32.MAX.to_u64() { return .None }
+    let xoff: (i32, u64) = read_offset(s, hend) ?? return .None
+    let yoff: (i32, u64) = read_offset(s, xoff.1) ?? return .None
+    if yoff.1 != s.len() { return .None }
+    .Some(Rect { x: xoff.0, y: yoff.0, w: w.to_i32(), h: h.to_i32() })
+}
+
+priv fn kind_of(argv: [str]) -> Kind {
+    if argv.len() == 0u64 { return .Play }
+    let first: str = argv[0u64]
+    if first == "wall" {
+        .Wall
+    } else if first == "saver" {
+        .Saver
+    } else if first == "copies" {
+        .Copies
+    } else {
+        .Play
+    }
+}
+
+/// Strict ASCII digits between `from` and `to`, with an overflow check.
+priv fn parse_digits(s: str, from: u64, to: u64) -> Option<u64> {
+    if to <= from || to > s.len() { return .None }
+    let acc: u64 = 0u64
+    let i: u64 = from
+    while i < to {
+        let b: u8 = s.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        let d: u64 = (b - 48u8).to_u64()
+        if acc > (std.u64.MAX - d) / 10u64 { return .None }
+        acc = acc * 10u64 + d
+        i += 1u64
+    }
+    .Some(acc)
+}
+
+/// The index just past the run of digits that starts at `from`.
+priv fn digit_end(s: str, from: u64) -> u64 {
+    let i: u64 = from
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b < 48u8 || b > 57u8 { break }
+        i += 1u64
+    }
+    i
+}
+
+/// `+N`, `+ -N` (written `+-N`) or `-N` at `from`, and the index after it.
+priv fn read_offset(s: str, from: u64) -> Option<(i32, u64)> {
+    if from >= s.len() { return .None }
+    let b: u8 = s.byte(from)
+    let negative: bool = false
+    let start: u64 = from + 1u64
+    if b == 43u8 {
+        if start < s.len() && s.byte(start) == 45u8 {
+            negative = true
+            start = start + 1u64
+        }
+    } else if b == 45u8 {
+        negative = true
+    } else {
+        return .None
+    }
+    let end: u64 = digit_end(s, start)
+    if end == start { return .None }
+    let mag: u64 = parse_digits(s, start, end) ?? return .None
+    if mag > 2_147_483_648u64 { return .None }
+    let signed: i64 = if negative { -mag.to_i64() } else { mag.to_i64() }
+    if signed < -2_147_483_648i64 || signed > 2_147_483_647i64 { return .None }
+    .Some((signed.to_i32(), end))
+}
+
+/// A comma-separated monitor list; every geometry must parse.
+priv fn parse_monitor_list(raw: str) -> Option<Vec<Rect>> {
+    let out: Vec<Rect> = Vec.new<Rect>()
+    for part in raw.split(",") {
+        if parse_rect(part) is .Some(rect) {
+            out.push(rect)
+        } else {
+            return .None
+        }
+    }
+    .Some(out)
+}
+
+/// A decimal count: no sign, no whitespace, and no overflow.
+priv fn parse_count(raw: str) -> Option<u64> {
+    if raw.is_empty() { return .None }
+    if raw.byte(0u64) == 43u8 { return .None }
+    try {
+        .Some(std.num.parse_u64(raw)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}

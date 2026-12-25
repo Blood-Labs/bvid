@@ -1,0 +1,298 @@
+namespace bvid
+
+/// Fake `ffprobe`: logs the file it read, then answers 4K, HD, broken JSON or a refusal by name.
+/// Names with `4k` are 3840x2160 60 fps 10-bit, `hd` is 1920x1080 30 fps 8-bit.
+priv const FFPROBE: str = "#!/bin/sh\nlast=\"\"\nfor a in \"$$@\"; do last=\"$$a\"; done\nprintf 'probe %s\\n' \"$$last\" >> \"$$BVID_LOG\"\ncase \"$$last\" in\n  *4k*) printf '%s\\n' '{\"streams\":[{\"width\":3840,\"height\":2160,\"pix_fmt\":\"yuv420p10le\",\"avg_frame_rate\":\"60000/1001\"}],\"format\":{\"duration\":\"10.000000\"}}' ;;\n  *hd*) printf '%s\\n' '{\"streams\":[{\"width\":1920,\"height\":1080,\"pix_fmt\":\"yuv420p\",\"avg_frame_rate\":\"30000/1001\"}],\"format\":{\"duration\":\"10.000000\"}}' ;;\n  *broken*) printf '%s\\n' '{oops' ;;\n  *) printf 'no video stream\\n' >&2; exit 1 ;;\nesac\n"
+
+/// Fake `ffmpeg`: logs the output it was told to write, writes `fake-copy`, and fails when asked.
+priv const FFMPEG: str = "#!/bin/sh\nlast=\"\"\nfor a in \"$$@\"; do last=\"$$a\"; done\nprintf 'encode %s\\n' \"$$last\" >> \"$$BVID_LOG\"\nprintf 'fake-copy' > \"$$last\"\nif [ -n \"$$BVID_TEST_FAIL\" ]; then\n  printf 'boom\\n' >&2\n  exit 1\nfi\nexit 0\n"
+
+/// Fake `df`: reports `BVID_TEST_FREE` bytes, or 100 GB when that is unset.
+priv const DF: str = "#!/bin/sh\nn=100000000000\nif [ -n \"$$BVID_TEST_FREE\" ]; then n=\"$$BVID_TEST_FREE\"; fi\nprintf 'Avail\\n%s\\n' \"$$n\"\n"
+
+/// Writes an executable script. Tests never touch the real `ffmpeg` or `ffprobe`.
+priv fn write_script(dir: str, name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$dir/$name"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Truncate, 493u32)?
+    defer std.sys.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(body).view_of())?
+}
+
+/// Makes the roots, the fake tools and their environment. The copies folder is not made here.
+priv fn setup(root: str, bin: str, cache: str, runtime: str, log: str) needs { std.sys.Fs, std.sys.Env.TestControl } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.make_dir_all(bin)?
+    write_script(bin, "ffprobe", FFPROBE)?
+    write_script(bin, "ffmpeg", FFMPEG)?
+    write_script(bin, "df", DF)?
+    std.sys.Env.Test.set("PATH", "$bin:/usr/bin:/bin")
+    std.sys.Env.Test.set("XDG_CACHE_HOME", cache)
+    std.sys.Env.Test.set("XDG_RUNTIME_DIR", runtime)
+    std.sys.Env.Test.set("BVID_LOG", log)
+}
+
+priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())?
+}
+
+priv fn count_lines(text: str, prefix: str) -> u64 {
+    let n: u64 = 0
+    for line in text.lines() {
+        if line.starts_with(prefix) { n += 1 }
+    }
+    n
+}
+
+/// How many fake-tool log lines start with `prefix`. A missing log counts as none.
+priv fn logged(path: str, prefix: str) -> u64 needs { std.sys.Fs } {
+    count_lines(std.sys.Fs.read_text(path) ?? "", prefix)
+}
+
+/// The copy a clip of these bytes and date would get.
+priv fn target_of(cache: str, src: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(src)?
+    "$cache/bvid/copies/${bvcore.copy_name(src, st.len, st.modified.ns)}"
+}
+
+priv fn stderr_text() -> str needs { std.sys.Stdio.CaptureControl } {
+    std.sys.Stdio.Capture.stderr_text() ?? ""
+}
+
+// ---- walking and probing ----
+
+test "a fresh copy is skipped and the clip is not encoded" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, bvnative.LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "bvid-copies")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = "${t.path()}/videos"
+        let bin = "${t.path()}/bin"
+        let cache = "${t.path()}/cache"
+        let runtime = "${t.path()}/runtime"
+        let log = "${t.path()}/log"
+        setup(root, bin, cache, runtime, log)?
+        let src = "$root/4k-a.mp4"
+        write_file(src, "original bytes")?
+        let target = target_of(cache, src)?
+        std.sys.Fs.make_dir_all("$cache/bvid/copies")?
+        write_file(target, "fresh")?
+        let code = run_copies([root], false, 0, true)
+        let before = std.sys.Fs.lstat(src)?
+        assert code == 0
+        assert logged(log, "probe ") == 1u64
+        assert logged(log, "encode ") == 0u64
+        assert std.sys.Fs.read_text(target)? == "fresh"
+        assert before.len == 14u64
+    }
+}
+
+test "a 4K clip gets a small copy and the source stays untouched" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, bvnative.LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "bvid-copies")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = "${t.path()}/videos"
+        let bin = "${t.path()}/bin"
+        let cache = "${t.path()}/cache"
+        let runtime = "${t.path()}/runtime"
+        let log = "${t.path()}/log"
+        setup(root, bin, cache, runtime, log)?
+        let src = "$root/4k-a.mp4"
+        write_file(src, "original bytes")?
+        let before = std.sys.Fs.lstat(src)?
+        let target = target_of(cache, src)?
+        let code = run_copies([root], false, 0, true)
+        let after = std.sys.Fs.lstat(src)?
+        assert code == 0
+        assert logged(log, "encode ") == 1u64
+        assert std.sys.Fs.read_text(target)? == "fake-copy"
+        assert !std.sys.Fs.exists("$target.part")?
+        assert std.sys.Fs.read_text(src)? == "original bytes"
+        assert after.len == before.len
+        assert after.modified.ns == before.modified.ns
+    }
+}
+
+test "a failed encode leaves no copy, no part and exits 1" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, bvnative.LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "bvid-copies")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = "${t.path()}/videos"
+        let bin = "${t.path()}/bin"
+        let cache = "${t.path()}/cache"
+        let runtime = "${t.path()}/runtime"
+        let log = "${t.path()}/log"
+        setup(root, bin, cache, runtime, log)?
+        std.sys.Env.Test.set("BVID_TEST_FAIL", "1")
+        let src = "$root/4k-a.mp4"
+        write_file(src, "original bytes")?
+        let target = target_of(cache, src)?
+        let code = run_copies([root], false, 0, true)
+        assert code == 1
+        assert logged(log, "encode ") == 1u64
+        assert !std.sys.Fs.exists(target)?
+        assert !std.sys.Fs.exists("$target.part")?
+        let err = stderr_text()
+        assert err.contains("boom")
+    }
+}
+
+test "a clip that needs no copy is not encoded" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, bvnative.LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "bvid-copies")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = "${t.path()}/videos"
+        let bin = "${t.path()}/bin"
+        let cache = "${t.path()}/cache"
+        let runtime = "${t.path()}/runtime"
+        let log = "${t.path()}/log"
+        setup(root, bin, cache, runtime, log)?
+        write_file("$root/hd-a.mp4", "small clip")?
+        let code = run_copies([root], false, 0, true)
+        assert code == 0
+        assert logged(log, "probe ") == 1u64
+        assert logged(log, "encode ") == 0u64
+        assert std.sys.Fs.list("$cache/bvid/copies")?.is_empty()
+    }
+}
+
+test "the limit stops after that many copies" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, bvnative.LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "bvid-copies")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = "${t.path()}/videos"
+        let bin = "${t.path()}/bin"
+        let cache = "${t.path()}/cache"
+        let runtime = "${t.path()}/runtime"
+        let log = "${t.path()}/log"
+        setup(root, bin, cache, runtime, log)?
+        write_file("$root/4k-a.mp4", "one")?
+        write_file("$root/4k-b.mp4", "two")?
+        write_file("$root/4k-c.mp4", "three")?
+        let code = run_copies([root], false, 2, true)
+        assert code == 0
+        assert logged(log, "encode ") == 2u64
+        assert logged(log, "probe ") == 2u64
+    }
+}
+
+test "extensions match in any case and subfolders are walked" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, bvnative.LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "bvid-copies")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = "${t.path()}/videos"
+        let bin = "${t.path()}/bin"
+        let cache = "${t.path()}/cache"
+        let runtime = "${t.path()}/runtime"
+        let log = "${t.path()}/log"
+        setup(root, bin, cache, runtime, log)?
+        write_file("$root/4k-a.MP4", "one")?
+        write_file("$root/4k-b.MoV", "two")?
+        write_file("$root/hd-c.MKV", "three")?
+        write_file("$root/notes.txt", "not a clip")?
+        std.sys.Fs.make_dir_all("$root/nested")?
+        write_file("$root/nested/4k-d.mkv", "four")?
+        let code = run_copies([root], false, 0, true)
+        assert code == 0
+        assert logged(log, "probe ") == 4u64
+        assert logged(log, "encode ") == 3u64
+    }
+}
+
+test "links are skipped" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, bvnative.LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "bvid-copies")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = "${t.path()}/videos"
+        let bin = "${t.path()}/bin"
+        let cache = "${t.path()}/cache"
+        let runtime = "${t.path()}/runtime"
+        let log = "${t.path()}/log"
+        setup(root, bin, cache, runtime, log)?
+        write_file("$root/4k-a.mp4", "one")?
+        std.sys.Fs.symlink("$root/4k-a.mp4", "$root/4k-link.mp4")?
+        let code = run_copies([root], false, 0, true)
+        assert code == 0
+        assert logged(log, "probe ") == 1u64
+        assert logged(log, "encode ") == 1u64
+    }
+}
+
+test "a broken probe fails that clip and the run goes on" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, bvnative.LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "bvid-copies")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = "${t.path()}/videos"
+        let bin = "${t.path()}/bin"
+        let cache = "${t.path()}/cache"
+        let runtime = "${t.path()}/runtime"
+        let log = "${t.path()}/log"
+        setup(root, bin, cache, runtime, log)?
+        write_file("$root/broken-a.mkv", "one")?
+        write_file("$root/4k-b.mp4", "two")?
+        let code = run_copies([root], false, 0, true)
+        assert code == 1
+        assert logged(log, "encode ") == 1u64
+        let err = stderr_text()
+        assert err.contains("broken-a.mkv")
+    }
+}
+
+test "dry run counts and writes nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, bvnative.LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "bvid-copies")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = "${t.path()}/videos"
+        let bin = "${t.path()}/bin"
+        let cache = "${t.path()}/cache"
+        let runtime = "${t.path()}/runtime"
+        let log = "${t.path()}/log"
+        setup(root, bin, cache, runtime, log)?
+        write_file("$root/4k-a.mp4", "one")?
+        write_file("$root/4k-b.mp4", "two")?
+        write_file("$root/hd-c.mp4", "three")?
+        let code = run_copies([root], true, 0, true)
+        assert code == 0
+        assert logged(log, "probe ") == 3u64
+        assert logged(log, "encode ") == 0u64
+        assert !std.sys.Fs.exists("$cache/bvid/copies")?
+        let err = stderr_text()
+        assert err.contains("dry run")
+        assert err.contains("2 to copy")
+    }
+}
+
+test "under 20 GB free stops before any encode" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, bvnative.LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "bvid-copies")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = "${t.path()}/videos"
+        let bin = "${t.path()}/bin"
+        let cache = "${t.path()}/cache"
+        let runtime = "${t.path()}/runtime"
+        let log = "${t.path()}/log"
+        setup(root, bin, cache, runtime, log)?
+        std.sys.Env.Test.set("BVID_TEST_FREE", "1000")
+        write_file("$root/4k-a.mp4", "one")?
+        let code = run_copies([root], false, 0, true)
+        assert code != 0
+        assert logged(log, "encode ") == 0u64
+        let err = stderr_text()
+        assert err.contains("free")
+    }
+}
+
+test "a missing root is reported and exits 1" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, bvnative.LockSys } {
+        let t = std.r#test.TempDir.new_in("/tmp", "bvid-copies")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = "${t.path()}/videos"
+        let bin = "${t.path()}/bin"
+        let cache = "${t.path()}/cache"
+        let runtime = "${t.path()}/runtime"
+        let log = "${t.path()}/log"
+        setup(root, bin, cache, runtime, log)?
+        let code = run_copies(["${t.path()}/missing"], false, 0, true)
+        assert code == 1
+        let err = stderr_text()
+        assert err.contains("missing")
+    }
+}

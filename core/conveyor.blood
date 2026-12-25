@@ -1,0 +1,112 @@
+/// Which clip is on which screen, and where each window sits.
+namespace bvcore
+
+pub struct Conveyor {
+    clips: Vec<Clip>
+    shown: Vec<Shown> = []
+    last: str = ""
+    sequence: u64 = 0
+    slide_start_ms: u64 = 0
+    rng: std.rand.Rng
+}
+
+pub fn Conveyor.new(move clips: Vec<Clip>, seed: u64) -> Conveyor {
+    Conveyor { clips, rng: std.rand.seeded(seed) }
+}
+
+/// True when that path already holds a screen; only then is it kept out of the picks.
+priv fn Conveyor.on_screen(c: Conveyor, path: str) -> bool {
+    for s in c.shown.view_of() {
+        if s.clip.path == path { return true }
+    }
+    false
+}
+
+/// A random clip that is neither the last one nor on a screen. When only such clips
+/// remain, it relaxes one rule at a time, so it returns `.None` only with no clips left.
+pub fn Conveyor.pick(mut c: Conveyor) -> Option<Clip> {
+    let n = c.clips.len()
+    if n == 0 { return .None }
+    let free: Vec<u64> = []
+    let unshown: Vec<u64> = []
+    for i in 0..n {
+        if !c.on_screen(c.clips[i].path) {
+            unshown.push(i)
+            if c.clips[i].path != c.last { free.push(i) }
+        }
+    }
+    let pool = if !free.is_empty() {
+        free
+    } else if !unshown.is_empty() {
+        unshown
+    } else {
+        let all: Vec<u64> = []
+        for i in 0..n { if c.clips[i].path != c.last { all.push(i) } }
+        if all.is_empty() { for i in 0..n { all.push(i) } }
+        all
+    }
+    match c.clips.get_view(pool[c.rng.below(pool.len())]) {
+        .Some(v) => {
+            let owned = v.to_owned()
+            c.last = owned.path.clone()
+            .Some(owned)
+        }
+        .None => .None,
+    }
+}
+
+pub fn Conveyor.enter(mut c: Conveyor, clip: Clip, screen: u32) -> u64 {
+    c.sequence += 1
+    let id = c.sequence
+    c.shown.push(Shown { id, clip: clip.clone(), screen })
+    id
+}
+
+/// Moves every clip one screen right and drops the ones that leave screen 2.
+pub fn Conveyor.slide(mut c: Conveyor, now_ms: u64) {
+    c.slide_start_ms = now_ms
+    let kept: Vec<Shown> = []
+    let old = std.mem.take(mut c.shown)
+    for s in move old {
+        if s.screen < 2 {
+            kept.push(Shown { id: s.id, clip: s.clip, screen: s.screen + 1 })
+        }
+    }
+    c.shown = kept
+}
+
+/// Forgets a clip everywhere: it is neither picked again nor left on a screen.
+pub fn Conveyor.drop_clip(mut c: Conveyor, path: str) {
+    let kept: Vec<Shown> = []
+    let old = std.mem.take(mut c.shown)
+    for s in move old {
+        if s.clip.path != path { kept.push(s) }
+    }
+    c.shown = kept
+    let clips: Vec<Clip> = []
+    let gone = std.mem.take(mut c.clips)
+    for x in move gone {
+        if x.path != path { clips.push(x) }
+    }
+    c.clips = clips
+}
+
+pub fn slide_progress(now_ms: u64, start_ms: u64) -> f64 {
+    if now_ms <= start_ms { return 0.0 }
+    let spent = now_ms - start_ms
+    if spent >= 750 { return 1.0 }
+    spent.to_f64() / 750.0
+}
+
+/// The incoming window runs from -width to 0 and the outgoing one from 0 to width,
+/// and both use the same rounded offset, so they always meet exactly.
+pub fn window_x(width: i32, progress: f64, incoming: bool) -> i32 {
+    let p = std.num.clamp(progress, 0.0, 1.0)
+    let moved = (width.to_f64() * p).to_i32()
+    if incoming { moved - width } else { moved }
+}
+
+pub fn start_position(pos_ms: u64, ahead_ms: u64, len_ms: u64) -> u64 {
+    if len_ms == 0 { return 0 }
+    (pos_ms + ahead_ms) % len_ms
+}

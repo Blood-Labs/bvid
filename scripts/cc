@@ -1,0 +1,14 @@
+#!/bin/sh
+# C compiler for Blood: Clang 19 or later, with wgpu-native added for the window version.
+# Override with BVID_CLANG=/path/to/clang.
+for c in "${BVID_CLANG:-}" clang-19 clang-20 clang-21 clang; do
+  [ -n "$c" ] && command -v "$c" >/dev/null 2>&1 && { cc=$c; break; }
+done
+[ -n "${cc:-}" ] || { echo "scripts/cc: no Clang found. Run: sudo apt install clang-19 lld-19" >&2; exit 127; }
+# Ubuntu ships libmpv.so.2 without the libmpv.so name the linker wants, so provide it here.
+l="${XDG_CACHE_HOME:-$HOME/.cache}/bvid/lib"
+[ -e "$l/libmpv.so" ] || { mkdir -p "$l" && ln -sf /usr/lib/x86_64-linux-gnu/libmpv.so.2 "$l/libmpv.so"; }
+set -- -L"$l" -Wno-unused-command-line-argument "$@"
+w="${WGPU_NATIVE:-$HOME/.local/share/wgpu-native}"
+[ -d "$w/include" ] || exec "$cc" "$@"
+exec "$cc" -DUI_LINUX_HAS_WGPU=1 -I"$w/include" -L"$w/lib" -Wl,-rpath,"$w/lib" "$@"

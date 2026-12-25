@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Run bvid the way a person would, in a fake terminal, with no window and no graphics card.
+
+usage: scripts/smoke play [BVID]   BVID defaults to .swarm/bvid
+Build first: blood build bvid.main -o .swarm/bvid. Exits 1 if a check fails.
+"""
+import fcntl
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+if len(sys.argv) < 2 or sys.argv[1] != 'play':
+    print(__doc__)
+    raise SystemExit(0 if {'-h', '--help'} & set(sys.argv) else 2)
+bvid = str(Path(sys.argv[2] if len(sys.argv) > 2 else ROOT / '.swarm/bvid').resolve())
+clip = str(ROOT / 'fixtures/wide8.mp4')
+for need in (bvid, clip):
+    if not os.path.exists(need):
+        raise SystemExit(f'❌ missing {need}')
+env = dict(os.environ, BVID_VO='null', TERM='xterm-256color')
+bad = 0
+
+
+def check(name, ok, detail=''):
+    global bad
+    bad += not ok
+    print('✅' if ok else '❌', name, '' if ok else detail)
+
+
+def terminal(args, keys):
+    """Return (exit status or None if it hung, output, settings before, settings after)."""
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+    before = termios.tcgetattr(slave)
+    run = subprocess.Popen([bvid, *args], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
+    out = b''
+
+    def pump(seconds):
+        nonlocal out
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if select.select([master], [], [], .05)[0]:
+                out += os.read(master, 65536)
+    pump(1)
+    for key in keys:
+        os.write(master, key)
+        pump(.5)
+    end = time.monotonic() + 5
+    while run.poll() is None and time.monotonic() < end:
+        pump(.1)
+    status = run.poll()
+    if status is None:
+        os.killpg(run.pid, signal.SIGKILL)
+        run.wait()
+    after = termios.tcgetattr(slave)
+    os.close(master), os.close(slave)
+    return status, out.decode(errors='replace'), before, after
+
+
+def plain(*args):
+    try:
+        r = subprocess.run([bvid, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=10)
+    except subprocess.TimeoutExpired:
+        return None, 'still running after 10 s'
+    return r.returncode, r.stderr
+
+
+status, out, before, after = terminal([clip, clip], [b' ', b'\x1b[C', b'q'])
+check('q quits with 0', status == 0, f'status {status}: {out[-400:]!r}')
+check('the terminal is put back', before == after, 'settings changed')
+check('the title is shown', 'wide8' in out, repr(out[-600:]))
+check('space pauses', 'PAUSE' in out, repr(out[-600:]))
+for args, want in ((['--version'], 0), (['--bogus'], 2), (['/no/such/file.mp4'], 1), ([clip], 0)):
+    got, err = plain(*args)
+    check(f'{Path(args[0]).name} exits {want}', got == want, f'got {got}: {err[:300]}')
+raise SystemExit(bad > 0)

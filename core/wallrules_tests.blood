@@ -1,0 +1,233 @@
+namespace bvcore
+
+// Real shapes from `i3-msg -t get_tree`, trimmed to the fields that decide this rule.
+
+priv const TREE_FS1: str = """
+{
+  "id": 1, "type": "root", "name": "root", "fullscreen_mode": 0,
+  "nodes": [
+    {"id": 2, "type": "output", "name": "__i3", "nodes": [], "floating_nodes": []},
+    {"id": 3, "type": "output", "name": "DP-1", "nodes": [
+      {"id": 4, "type": "con", "name": "content", "nodes": [
+        {"id": 5, "type": "workspace", "name": "1", "fullscreen_mode": 0, "nodes": [
+          {"id": 6, "type": "con", "name": "terminal", "fullscreen_mode": 1, "nodes": [], "floating_nodes": []}
+        ], "floating_nodes": []}
+      ], "floating_nodes": []}
+    ], "floating_nodes": []}
+  ], "floating_nodes": []
+}
+"""
+
+priv const TREE_SPLIT_FS1: str = """
+{
+  "id": 1, "type": "root", "name": "root", "fullscreen_mode": 0,
+  "nodes": [
+    {"id": 3, "type": "output", "name": "DP-1", "nodes": [
+      {"id": 4, "type": "con", "name": "content", "nodes": [
+        {"id": 5, "type": "workspace", "name": "1", "fullscreen_mode": 0, "nodes": [
+          {"id": 6, "type": "con", "name": "split", "layout": "splith", "fullscreen_mode": 0, "nodes": [
+            {"id": 7, "type": "con", "name": "editor", "fullscreen_mode": 1, "nodes": [], "floating_nodes": []}
+          ], "floating_nodes": []}
+        ], "floating_nodes": []}
+      ], "floating_nodes": []}
+    ], "floating_nodes": []}
+  ], "floating_nodes": []
+}
+"""
+
+priv const TREE_FLOAT_FS1: str = """
+{
+  "id": 1, "type": "root", "name": "root", "fullscreen_mode": 0,
+  "nodes": [
+    {"id": 3, "type": "output", "name": "DP-1", "nodes": [
+      {"id": 4, "type": "con", "name": "content", "nodes": [
+        {"id": 5, "type": "workspace", "name": "1", "fullscreen_mode": 0, "nodes": [],
+         "floating_nodes": [
+          {"id": 6, "type": "floating_con", "name": "viewer", "fullscreen_mode": 1, "nodes": [], "floating_nodes": []}
+         ]}
+      ], "floating_nodes": []}
+    ], "floating_nodes": []}
+  ], "floating_nodes": []
+}
+"""
+
+priv const TREE_WORKSPACE_FS1: str = """
+{
+  "id": 1, "type": "root", "name": "root", "fullscreen_mode": 0,
+  "nodes": [
+    {"id": 3, "type": "output", "name": "DP-1", "nodes": [
+      {"id": 4, "type": "con", "name": "content", "nodes": [
+        {"id": 5, "type": "workspace", "name": "1", "fullscreen_mode": 1, "nodes": [
+          {"id": 6, "type": "con", "name": "terminal", "fullscreen_mode": 0, "nodes": [], "floating_nodes": []}
+        ], "floating_nodes": []}
+      ], "floating_nodes": []}
+    ], "floating_nodes": []}
+  ], "floating_nodes": []
+}
+"""
+
+priv const TREE_GLOBAL2: str = """
+{
+  "id": 1, "type": "root", "name": "root", "fullscreen_mode": 0,
+  "nodes": [
+    {"id": 3, "type": "output", "name": "DP-1", "nodes": [
+      {"id": 4, "type": "con", "name": "content", "nodes": [
+        {"id": 5, "type": "workspace", "name": "2", "fullscreen_mode": 0, "nodes": [
+          {"id": 6, "type": "con", "name": "game", "fullscreen_mode": 2, "nodes": [], "floating_nodes": []}
+        ], "floating_nodes": []}
+      ], "floating_nodes": []}
+    ], "floating_nodes": []}
+  ], "floating_nodes": []
+}
+"""
+
+priv const TREE_WS2_FS1: str = """
+{
+  "id": 1, "type": "root", "name": "root", "fullscreen_mode": 0,
+  "nodes": [
+    {"id": 3, "type": "output", "name": "DP-1", "nodes": [
+      {"id": 4, "type": "con", "name": "content", "nodes": [
+        {"id": 5, "type": "workspace", "name": "1", "fullscreen_mode": 0, "nodes": [], "floating_nodes": []},
+        {"id": 6, "type": "workspace", "name": "2", "fullscreen_mode": 0, "nodes": [
+          {"id": 7, "type": "con", "name": "terminal", "fullscreen_mode": 1, "nodes": [], "floating_nodes": []}
+        ], "floating_nodes": []}
+      ], "floating_nodes": []}
+    ], "floating_nodes": []}
+  ], "floating_nodes": []
+}
+"""
+
+priv const TREE_NONE: str = """
+{
+  "id": 1, "type": "root", "name": "root", "fullscreen_mode": 0,
+  "nodes": [
+    {"id": 3, "type": "output", "name": "DP-1", "nodes": [
+      {"id": 4, "type": "con", "name": "content", "nodes": [
+        {"id": 5, "type": "workspace", "name": "1", "fullscreen_mode": 0, "nodes": [
+          {"id": 6, "type": "con", "name": "terminal", "nodes": [], "floating_nodes": []}
+        ], "floating_nodes": []}
+      ], "floating_nodes": []}
+    ], "floating_nodes": []}
+  ], "floating_nodes": []
+}
+"""
+
+// Real shapes from `i3-msg -t get_workspaces`.
+
+priv const WS_1_DP1_VISIBLE: str = """
+[{"num": 1, "name": "1", "visible": true, "focused": true, "urgent": false,
+  "rect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+  "output": "DP-1", "workspace_layout": "default"}]
+"""
+
+priv const WS_1_DP2_VISIBLE: str = """
+[{"num": 1, "name": "1", "visible": true, "focused": false, "urgent": false,
+  "rect": {"x": -1920, "y": 0, "width": 1920, "height": 1080},
+  "output": "DP-2", "workspace_layout": "default"}]
+"""
+
+priv const WS_1_DP1_HIDDEN: str = """
+[{"num": 1, "name": "1", "visible": false, "focused": false, "urgent": false,
+  "rect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+  "output": "DP-1", "workspace_layout": "default"}]
+"""
+
+priv const WS_1_DP1_2_DP2: str = """
+[{"num": 1, "name": "1", "visible": true, "focused": true, "urgent": false, "output": "DP-1"},
+ {"num": 2, "name": "2", "visible": true, "focused": false, "urgent": false, "output": "DP-2"}]
+"""
+
+// A fresh status written one moment ago, with the extra keys the screensaver also stores.
+priv const STATUS_FRESH: str = """
+{"updated": 1798156786.44, "idle_seconds": 0, "preview_pid": null,
+ "scheduled_at": 1798156700.0, "monitors": ["DP-1", "DP-2", "HDMI-1"], "report": null}
+"""
+
+test "idle for a minute pauses the wallpaper" {
+    assert idle_pause("{\"updated\": 100.0, \"idle_seconds\": 60, \"preview_pid\": null}", 100.0)
+    assert idle_pause("{\"updated\": 100.0, \"idle_seconds\": 3601.5, \"preview_pid\": null}", 100.0)
+    assert !idle_pause("{\"updated\": 100.0, \"idle_seconds\": 59.9, \"preview_pid\": null}", 100.0)
+    assert !idle_pause("{\"updated\": 100.0, \"idle_seconds\": 0, \"preview_pid\": null}", 100.0)
+}
+
+test "a preview pauses the wallpaper" {
+    assert idle_pause("{\"updated\": 100.0, \"idle_seconds\": 0, \"preview_pid\": 4242}", 100.0)
+    assert idle_pause("{\"updated\": 100.0, \"idle_seconds\": 0, \"preview_pid\": 0}", 100.0)
+    assert idle_pause("{\"updated\": 100.0, \"idle_seconds\": 0, \"preview_pid\": 4242.0}", 100.0)
+    assert !idle_pause("{\"updated\": 100.0, \"idle_seconds\": 0, \"preview_pid\": null}", 100.0)
+    assert !idle_pause("{\"updated\": 100.0, \"idle_seconds\": 0, \"preview_pid\": \"4242\"}", 100.0)
+}
+
+test "stale or unreadable status keeps playing" {
+    assert !idle_pause("{\"updated\": 90.0, \"idle_seconds\": 600, \"preview_pid\": 4242}", 100.0)
+    assert !idle_pause("{\"updated\": 96.999, \"idle_seconds\": 600, \"preview_pid\": null}", 100.0)
+    assert !idle_pause("", 100.0)
+    assert !idle_pause("{", 100.0)
+    assert !idle_pause("not json at all", 100.0)
+    assert !idle_pause("{\"idle_seconds\": 600, \"preview_pid\": 4242}", 100.0)
+    assert !idle_pause("{\"updated\": \"100.0\", \"idle_seconds\": 600, \"preview_pid\": null}", 100.0)
+}
+
+test "exactly three seconds old is still fresh" {
+    assert idle_pause("{\"updated\": 97.44, \"idle_seconds\": 60, \"preview_pid\": null}", 100.44)
+    assert idle_pause("{\"updated\": 103.0, \"idle_seconds\": 60, \"preview_pid\": null}", 100.0)
+}
+
+test "extra keys and missing fields are tolerated" {
+    assert !idle_pause(STATUS_FRESH, 1798156786.44)
+    assert idle_pause(STATUS_FRESH.replace("\"idle_seconds\": 0", "\"idle_seconds\": 60"), 1798156786.44)
+    assert !idle_pause("{\"updated\": 100.0, \"preview_pid\": null}", 100.0)
+    assert idle_pause("{\"updated\": 100.0, \"idle_seconds\": 60}", 100.0)
+}
+
+test "fullscreen on a visible workspace of the output pauses" {
+    assert fullscreen_on(TREE_FS1, WS_1_DP1_VISIBLE, "DP-1")
+    assert !fullscreen_on(TREE_FS1, WS_1_DP1_VISIBLE, "HDMI-1")
+}
+
+test "fullscreen on another output does not pause" {
+    assert !fullscreen_on(TREE_FS1, WS_1_DP2_VISIBLE, "DP-1")
+    assert fullscreen_on(TREE_FS1, WS_1_DP2_VISIBLE, "DP-2")
+    assert !fullscreen_on(TREE_WS2_FS1, WS_1_DP1_2_DP2, "DP-1")
+}
+
+test "fullscreen on a hidden workspace does not pause" {
+    assert !fullscreen_on(TREE_FS1, WS_1_DP1_HIDDEN, "DP-1")
+    assert !fullscreen_on(TREE_WS2_FS1, WS_1_DP1_VISIBLE, "DP-1")
+}
+
+test "fullscreen nested in a split container counts" {
+    assert fullscreen_on(TREE_SPLIT_FS1, WS_1_DP1_VISIBLE, "DP-1")
+    assert !fullscreen_on(TREE_SPLIT_FS1, WS_1_DP1_HIDDEN, "DP-1")
+}
+
+test "a fullscreen floating window counts" {
+    assert fullscreen_on(TREE_FLOAT_FS1, WS_1_DP1_VISIBLE, "DP-1")
+}
+
+test "a fullscreen workspace node counts" {
+    assert fullscreen_on(TREE_WORKSPACE_FS1, WS_1_DP1_VISIBLE, "DP-1")
+}
+
+test "global fullscreen on any node counts" {
+    assert fullscreen_on(TREE_GLOBAL2, WS_1_DP1_HIDDEN, "DP-1")
+    assert fullscreen_on(TREE_GLOBAL2, WS_1_DP2_VISIBLE, "DP-2")
+    assert fullscreen_on(TREE_GLOBAL2, "[]", "DP-1")
+}
+
+test "no fullscreen anywhere does not pause" {
+    assert !fullscreen_on(TREE_NONE, WS_1_DP1_VISIBLE, "DP-1")
+    assert !fullscreen_on("{\"id\":1,\"type\":\"root\",\"nodes\":[]}", WS_1_DP1_VISIBLE, "DP-1")
+    assert !fullscreen_on("{}", WS_1_DP1_VISIBLE, "DP-1")
+}
+
+test "broken or empty documents do not pause" {
+    assert !fullscreen_on("", WS_1_DP1_VISIBLE, "DP-1")
+    assert !fullscreen_on("{", WS_1_DP1_VISIBLE, "DP-1")
+    assert !fullscreen_on("[]", WS_1_DP1_VISIBLE, "DP-1")
+    assert !fullscreen_on(TREE_FS1, "", "DP-1")
+    assert !fullscreen_on(TREE_FS1, "{", "DP-1")
+    assert !fullscreen_on(TREE_FS1, "{}", "DP-1")
+    assert !fullscreen_on(TREE_FS1, "[\"DP-1\"]", "DP-1")
+    assert !fullscreen_on(TREE_FS1, "[{\"name\":\"1\",\"visible\":true,\"output\":\"DP-1\"", "DP-1")
+}

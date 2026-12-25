@@ -1,0 +1,9 @@
+/// `bvnative`: the only package that talks to C. libmpv plays, everything else asks it to.
+Package {
+    name: "bvnative"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["mpv_*", "creat", "flock", "close", "XOpenDisplay", "XCloseDisplay", "XDefaultRootWindow", "XCreateWindow", "XMapWindow", "XLowerWindow", "XRaiseWindow", "XMoveWindow", "XFlush", "XSync", "XFixesCreateRegion", "XFixesSetWindowShapeRegion", "XFixesDestroyRegion"]
+        linux: Link { libs: ["mpv", "X11", "Xfixes"] }
+    }
+}

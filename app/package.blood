@@ -1,0 +1,14 @@
+/// `bvid`: the video player.
+Package {
+    name: "bvid"
+    version: "0.1.0"
+    entry: "bvid.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "bvcore" }
+        Dep { name: "bvnative", allow_ffi: true }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

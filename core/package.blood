@@ -1,0 +1,5 @@
+/// `bvcore`: rules and arithmetic only. Nothing here touches the system.
+Package {
+    name: "bvcore"
+    version: "0.1.0"
+}

@@ -1,0 +1,8 @@
+/// `bvbench`: measures six pooled players on three screens. Not part of `bvid`.
+Package {
+    name: "bvbench"
+    version: "0.1.0"
+    entry: "bvbench.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "bvcore" }, Dep { name: "bvnative", allow_ffi: true }]
+}
