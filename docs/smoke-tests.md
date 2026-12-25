@@ -32,4 +32,4 @@ Build bvid using the [README](../README.md), then generate four small clips and 
 
 **Expected** — For a fresh fixture directory, four clips need no copy and zero fail. No output videos are written.
 
-The measurement scripts use real displays and may change compositor state. Keep them out of these checks.
+The real-display measurement scripts (`scripts/measure`, `scripts/measure-pool`) use real displays and may change compositor state. Keep them out of these checks. `scripts/measure-startup` is virtual-only: it starts its own Xvfb, compares bvid with plain mpv and writes nothing.

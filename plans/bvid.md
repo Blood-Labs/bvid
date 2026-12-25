@@ -401,9 +401,12 @@ one case uses an isolated `MPV_HOME` plus an IPC socket under Xvfb, the other tw
   fails (exit 1); the same run with `vo=null` in `mpv.conf` exits 0. So `mpv.conf` does override the options
   bvid sets. Kevin's `mpv.conf` has no `vo=` or `profile=` line, so it cannot undo Vulkan; its only
   playback script is `play-count.lua`, which tests never load because they use an isolated `MPV_HOME`.
-- Still open: which code a real fullscreen quit produces, the 1% drop target and the 500 ms startup.
-  Startup is measurable only on the real screen; virtual runs show bvid adding under 10 ms to mpv's own
-  250 ms first frame, so the bvid terminal loop is not the suspect.
+- Startup overhead, measured headlessly (`scripts/measure-startup --runs 10`, one shared Xvfb, the two
+  programs alternating): mpv median 192 ms, bvid median 193 ms, with one load-spike outlier each. On this
+  virtual display bvid adds nothing measurable, so the 0.8–3.7 s real startup is the mpv/output path,
+  not the bvid terminal loop. Virtual timings are not the 500 ms target.
+- Still open: which code a real fullscreen quit produces, the 1% drop target and the 500 ms startup real
+  measurement.
 
 ### Lag report on a real window (2026-12-24, 20:33): fixed by Vulkan output
 

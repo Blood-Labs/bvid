@@ -32,6 +32,6 @@ Run the [fixture checks](docs/smoke-tests.md). The [project plan](plans/bvid.md)
 
 A run now exits 0 for normal play, 1 for a file failure, 2 for bad arguments, 3 when mpv cannot start, 4 when mpv stops before the files finish, 5 on a terminal flush failure and 6 on a poll failure. `BVID_EXIT_REASON=1` adds one `bvid: exit N: reason` line without paths. `scripts/smoke-exits ./bvid` forces 4, 5 and 6 on a virtual display, so none of them needs the real screen. For an approved real-screen run, `scripts/diagnose-quit --fullscreen -- <clip>` adds mpv's own log through a throwaway MPV_HOME and keeps clip names and logs private.
 
-The saver, wallpaper, separate GUI and desktop installation are still planned, even where listed in help.
+The saver, wallpaper, separate GUI and desktop installation are still planned, even where listed in help. `scripts/measure-startup` compares bvid's first-frame time with plain mpv on a virtual display, so bvid's own startup cost can be separated from the output path.
 
 The four workspace packages are the app, shared rules in `core/`, native bindings in `native/` and the six-player benchmark in `bench/`. The optional worker references in `.ref/` are local. Building the player does not require them.

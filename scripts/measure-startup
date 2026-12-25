@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Compare bvid's startup with plain mpv on one virtual display, with no real screen.
+
+usage: scripts/measure-startup [--runs N] [--bvid PATH]
+
+Both programs use a throwaway MPV_HOME with `vo=x11`, an IPC socket and no
+personal config or scripts. One Xvfb server is shared by every run so its own
+startup cost does not enter the numbers, and the two programs alternate so a
+load change hits both. Startup is measured from spawn to the first
+`vo-configured` reply. The difference is what bvid's own terminal loop, lock
+and argument work add; the display and output path are shared.
+Virtual timings are not the real-screen 500 ms target.
+Needs Python 3, Xvfb, mpv and a built bvid. Exits 2 on bad arguments or a
+missing tool, 1 if any run fails, 0 otherwise.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+args = sys.argv[1:]
+runs = 5
+bvid = str(ROOT / 'bvid')
+while args:
+    if args[0] == '--runs' and len(args) > 1:
+        runs = args[1]
+        args = args[2:]
+    elif args[0] == '--bvid' and len(args) > 1:
+        bvid = args[1]
+        args = args[2:]
+    elif args[0] in {'-h', '--help'}:
+        print(__doc__)
+        raise SystemExit(0)
+    else:
+        print(__doc__)
+        raise SystemExit(2)
+try:
+    runs = int(runs)
+except ValueError:
+    print('❌ --runs needs a number', file=sys.stderr)
+    raise SystemExit(2)
+if runs < 1:
+    print('❌ --runs needs at least 1', file=sys.stderr)
+    raise SystemExit(2)
+clip = str(ROOT / 'fixtures/wide8.mp4')
+for tool in ('Xvfb', 'mpv'):
+    if shutil.which(tool) is None:
+        print(f'❌ missing {tool}', file=sys.stderr)
+        raise SystemExit(2)
+if not os.path.exists(bvid) or not os.path.exists(clip):
+    print(f'❌ missing {bvid} or {clip}', file=sys.stderr)
+    raise SystemExit(2)
+
+
+def start_display():
+    """Start one Xvfb and return (process, display name)."""
+    for number in range(90, 120):
+        if os.path.exists(f'/tmp/.X11-unix/X{number}'):
+            continue
+        server = subprocess.Popen(['Xvfb', f':{number}', '-screen', '0', '1280x720x24', '-nolisten', 'tcp'],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            if os.path.exists(f'/tmp/.X11-unix/X{number}') or server.poll() is not None:
+                break
+            time.sleep(.02)
+        if os.path.exists(f'/tmp/.X11-unix/X{number}'):
+            return server, f':{number}'
+        server.terminate()
+    raise SystemExit('❌ cannot start Xvfb')
+
+
+def first_frame(program, extra, home, display):
+    """Milliseconds from spawn to `vo-configured`, or None with the reason."""
+    socket_path = os.path.join(home, 'ipc')
+    env = dict(os.environ, MPV_HOME=home, DISPLAY=display, TERM='xterm-256color')
+    env.pop('BVID_VO', None)
+    env.pop('WAYLAND_DISPLAY', None)
+    start = time.monotonic()
+    run = subprocess.Popen([program, *extra, clip], env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, start_new_session=True)
+    client = None
+    for _ in range(300):
+        try:
+            client = socket.socket(socket.AF_UNIX)
+            client.connect(socket_path)
+            break
+        except OSError:
+            client = None
+            if run.poll() is not None or time.monotonic() - start > 5:
+                break
+            time.sleep(.005)
+    elapsed = None
+    state = {'buf': b'', 'rid': 0}
+    end = start + 10
+    while client is not None and elapsed is None and time.monotonic() < end:
+        state['rid'] += 1
+        rid = state['rid']
+        request = {'command': ['get_property', 'vo-configured'], 'request_id': rid}
+        try:
+            client.sendall((json.dumps(request) + '\n').encode())
+        except OSError:
+            break
+        client.settimeout(.2)
+        try:
+            chunk = client.recv(65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        state['buf'] += chunk
+        while b'\n' in state['buf']:
+            line, state['buf'] = state['buf'].split(b'\n', 1)
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                continue
+            if reply.get('request_id') == rid and reply.get('data') is True:
+                elapsed = (time.monotonic() - start) * 1000
+                break
+    if client is not None:
+        client.close()
+    deadline = time.monotonic() + 15
+    while run.poll() is None and time.monotonic() < deadline:
+        time.sleep(.01)
+    status = run.poll()
+    if status is None:
+        os.killpg(run.pid, 9)
+        run.wait()
+        return None, 'still running'
+    if status != 0:
+        return None, f'exit {status}'
+    if elapsed is None:
+        return None, 'no first frame'
+    return elapsed, 'ok'
+
+
+def measure(program, extra, display, count):
+    values = []
+    for _ in range(count):
+        with tempfile.TemporaryDirectory(prefix='bvid-startup-') as home:
+            socket_path = os.path.join(home, 'ipc')
+            Path(home, 'mpv.conf').write_text(
+                'vo=x11\nhwdec=no\nao=null\nterminal=no\ninput-ipc-server=' + socket_path + '\n')
+            elapsed, why = first_frame(program, extra, home, display)
+        if elapsed is None:
+            print(f'❌ {program} run failed: {why}', file=sys.stderr)
+        else:
+            values.append(elapsed)
+    return values
+
+
+server, display = start_display()
+try:
+    families = {'mpv': ('mpv', ['--idle=once']), 'bvid': (bvid, [])}
+    values = {name: [] for name in families}
+    # Alternate the two programs so a load change hits both.
+    for _ in range(runs):
+        for name, (program, extra) in families.items():
+            got = measure(program, extra, display, 1)
+            values[name] += got
+finally:
+    server.terminate()
+    server.wait()
+failures = 2 * runs - sum(len(v) for v in values.values())
+for name in ('mpv', 'bvid'):
+    shown = ', '.join(f'{v:.0f}' for v in values[name]) or 'none'
+    median = statistics.median(values[name]) if values[name] else 0
+    print(f'{name:5} {shown}  median {median:.0f} ms')
+if failures:
+    print(f'❌ {failures} of {2 * runs} runs failed', file=sys.stderr)
+else:
+    print(f'✅ bvid adds {statistics.median(values["bvid"]) - statistics.median(values["mpv"]):.0f} ms '
+          'over plain mpv on this virtual display')
+raise SystemExit(1 if failures else 0)
