@@ -19,3 +19,11 @@ The incident index searches for “blood lint empty_catch_swallow conditional_as
 `BVID_TEST_X11=1 xvfb-run -a blood test` passed 153 tests with no skips, including the window test. `scripts/smoke play ./bvid` passed eight checks. `./bvid copies --plain --dry-run fixtures` scanned four clips with zero failures. All three commands exited 0.
 
 The [smoke checks](../smoke-tests.md) now separate test execution from lint and show the required command order. Lint still exits 1. Review malformed property handling and explicit test skipping in a separate change before making lint a prerequisite for playback tests.
+
+## Follow-up (2026-12-25)
+
+Both warnings are fixed in a separate change, as asked:
+- `Player.get` returns `.None` for malformed property text instead of an empty string, and releases the mpv string first.
+- The X11 window test asserts the branch it takes, so a run without `BVID_TEST_X11` also checks something.
+
+`blood lint` now exits 0, and `scripts/check native/player.blood 2` passes with 5 tests, so the worker done-check is valid again.

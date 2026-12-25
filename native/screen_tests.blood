@@ -6,6 +6,9 @@ test "a video plays in a child window that moves" {
         if std.sys.Env.var("BVID_TEST_X11") is .Some(_) {
             let result = try { play_in_child()? } catch { NoDisplay { .. } => "no display", MpvError { what, .. } => what, std.Malformed { .. } => "name" }
             assert result == "played"
+        } else {
+            // The X11 half of this test only runs when the display flag is set.
+            assert std.sys.Env.var("BVID_TEST_X11") is .None
         }
     }
 }

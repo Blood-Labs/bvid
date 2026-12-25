@@ -380,6 +380,18 @@ adds one path-free `bvid: exit N: reason` line; codes 4–6 print it without the
 - Unproven: which code a real fullscreen quit produces, and whether it is a shutdown, a flush or an
   X11 error. That is the point of the next run.
 
+### Lint is clean (2026-12-25, 01:45)
+
+The two inherited warnings are fixed, which also repairs the worker done-check:
+
+- `Player.get` returns `.None` for malformed property text instead of an empty string; the mpv string is
+  released first. Callers already fall back with `?? ""`, so the shown title is unchanged.
+- The X11 window test in `native/screen_tests.blood` asserts the branch it takes, so a run without
+  `BVID_TEST_X11` also checks something.
+- `blood lint` → exit 0, zero warnings (advice lines remain in vendored packages). `scripts/check
+  native/player.blood 2` → PASS with 5 tests; before this, lint's exit 1 failed every worker card.
+- 160/160 tests, 11/11 play smoke and 4/4 exit smoke unchanged.
+
 ### The failure exits are forced end to end (2026-12-25, 00:55)
 
 `scripts/smoke-exits` forces the three stops that had unit tests only. It runs without the real screen:

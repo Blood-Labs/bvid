@@ -58,9 +58,9 @@ pub fn Player.get(p: Player, name: str) -> Option<str> needs { MpvSys } {
     provide { std.mem.Arena } {
         let key = try { std.ffi.CStr.from_str(name)? } catch { std.Malformed { .. } => return .None }
         if MpvSys.get_property(p.raw, key) is .Some(found) {
-            let text = try { "${found.to_str()?}" } catch { std.Malformed { .. } => "" }
+            let text: Option<str> = try { .Some("${found.to_str()?}") } catch { std.Malformed { .. } => .None }
             MpvSys.release(found.as_ptr())
-            return .Some(text)
+            return text
         }
     }
     .None

@@ -6,7 +6,7 @@ Build bvid using the [README](../README.md), then generate four small clips and 
 
 **Action** — Run `scripts/fixtures`, then `blood check` and `BVID_TEST_X11=1 xvfb-run -a blood test`.
 
-**Expected** — Four fixture names, a successful type check and zero failed tests. The environment flag enables the moving X11 child window test. Run `blood lint` separately. Two [inherited warnings](postmortem/2026-12-24-bvid-verification.md) currently cause exit 1.
+**Expected** — Four fixture names, a successful type check and zero failed tests. The environment flag enables the moving X11 child window test. Run `blood lint` separately; it exits 0, and the two [inherited warnings](postmortem/2026-12-24-bvid-verification.md) are fixed.
 
 ## Player
 
