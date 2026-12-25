@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""One read-only bvid run that reports its exit code, reason line and mpv log.
+
+Uses a private throwaway MPV_HOME whose only mpv.conf enables a log file, so a
+diagnostic run never reads or touches personal mpv config or scripts.
+
+usage: scripts/diagnose-quit [-h] [--bvid PATH] [--fullscreen] [--keep]
+                             [--show-log] [--json] [--plain] [--dry-run] CLIP...
+
+Default output is exactly exit=N, reason=<line>, logLines=<n>. Clip paths and
+raw bvid stderr appear only with --show-log. The child's exit code is data: the
+wrapper exits 0 when the run completed, 2 on bad input, 3 when it cannot start.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+PROG = 'diagnose-quit'
+MPV_CONF = 'log-file={dir}/mpv.log\nmsg-level=all=v\nload-scripts=no\n'
+
+
+def die(code, message):
+    print(f'{PROG}: {message}', file=sys.stderr)
+    raise SystemExit(code)
+
+
+def parse(argv):
+    p = argparse.ArgumentParser(prog=PROG, add_help=True,
+                               description='Run bvid once with a throwaway MPV_HOME '
+                                           'and report exit code, reason line and mpv log.')
+    p.add_argument('--bvid', default='./bvid', help='bvid binary (default: ./bvid)')
+    p.add_argument('--fullscreen', action='store_true', help='start bvid fullscreen')
+    p.add_argument('--keep', action='store_true', help='keep the temp MPV_HOME')
+    p.add_argument('--show-log', action='store_true', help='print bvid stderr and the mpv log')
+    p.add_argument('--json', action='store_true', help='emit JSON')
+    p.add_argument('--plain', action='store_true', help='print no symbols')
+    p.add_argument('--dry-run', action='store_true', help='print the plan, run nothing')
+    p.add_argument('clips', nargs='+', metavar='CLIP', help='readable clip files')
+    return p.parse_args(argv)
+
+
+def reason_line(stderr):
+    for line in stderr.splitlines():
+        if line.startswith('bvid: exit '):
+            return line.strip()
+    return ''
+
+
+def streams_merged():
+    """True when a wrapper (xvfb-run, `2>&1`) points fd 1 and fd 2 at the same pipe.
+
+    JSON must stay the only stdout then, so notes and logs move into the document.
+    """
+    try:
+        a, b = os.fstat(1), os.fstat(2)
+        return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) and not os.isatty(1)
+    except OSError:
+        return False
+
+
+def main(argv):
+    args = parse(argv)
+    bvid = os.path.abspath(args.bvid)
+    if not (os.path.isfile(bvid) and os.access(bvid, os.X_OK)):
+        die(3, f'bvid not found or not executable: {args.bvid}')
+    for clip in args.clips:
+        if not (os.path.isfile(clip) and os.access(clip, os.R_OK)):
+            die(2, f'cannot read clip: {clip}')
+    if args.dry_run:
+        plan = {
+            'dryRun': True,
+            'bvid': bvid,
+            'clips': len(args.clips),
+            'fullscreen': bool(args.fullscreen),
+            'mpvHome': '<private temp dir>',
+            'mpvConf': 'log-file=<dir>/mpv.log msg-level=all=v load-scripts=no',
+        }
+        if args.json:
+            print(json.dumps(plan))
+        else:
+            print(f'plan: bvid={bvid}')
+            print(f'plan: clips={plan["clips"]}')
+            print(f'plan: fullscreen={"yes" if args.fullscreen else "no"}')
+            print(f'plan: mpvHome={plan["mpvHome"]}')
+            print(f'plan: mpvConf={plan["mpvConf"]}')
+        return 0
+
+    home = tempfile.mkdtemp(prefix='bvid-diagnose-')
+    os.chmod(home, 0o700)
+    keep = args.keep
+    note = ('BVID_VO is set, bvid disables config, so mpv.conf and the log '
+            'are ignored; expect logLines=0') if os.environ.get('BVID_VO') else ''
+    json_merged = args.json and streams_merged()
+    try:
+        conf = os.path.join(home, 'mpv.conf')
+        with open(conf, 'w', encoding='utf-8') as f:
+            f.write(MPV_CONF.format(dir=home))
+        os.chmod(conf, 0o600)
+        log_path = os.path.join(home, 'mpv.log')
+        env = dict(os.environ, MPV_HOME=home, BVID_EXIT_REASON='1')
+        argv_bvid = [bvid] + (['--fullscreen'] if args.fullscreen else []) + list(args.clips)
+        if note and not json_merged:
+            print(f'{PROG}: {note}', file=sys.stderr)
+        run = subprocess.run(argv_bvid, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env)
+        code = run.returncode
+        reason = reason_line(run.stderr)
+        log_text = ''
+        if os.path.isfile(log_path):
+            with open(log_path, encoding='utf-8', errors='replace') as f:
+                log_text = f.read()
+        lines = len(log_text.splitlines())
+        doc = {'exit': code, 'reason': reason, 'logLines': lines}
+        if keep:
+            doc['mpvHome'] = home
+            doc['logPath'] = log_path
+        if note and json_merged:
+            doc['note'] = f'{PROG}: {note}'
+        if args.show_log and json_merged:
+            doc['bvidStderr'] = run.stderr.rstrip()
+            doc['mpvLog'] = log_text.rstrip()
+        if args.json:
+            print(json.dumps(doc))
+        else:
+            print(f'exit={code}')
+            print(f'reason={reason}')
+            print(f'logLines={lines}')
+            if keep:
+                print(f'mpvHome={home}')
+                print(f'logPath={log_path}')
+        if args.show_log and not json_merged:
+            print('--- bvid stderr ---', file=sys.stderr)
+            print(run.stderr.rstrip(), file=sys.stderr)
+            print(f'--- mpv log ({lines} lines) ---', file=sys.stderr)
+            print(log_text.rstrip(), file=sys.stderr)
+        return 0
+    finally:
+        if not keep:
+            shutil.rmtree(home, ignore_errors=True)
+
+
+def cli():
+    try:
+        return main(sys.argv[1:])
+    except KeyboardInterrupt:
+        return 130
+    except OSError as exc:
+        print(f'{PROG}: setup failed: {exc}', file=sys.stderr)
+        return 3
+
+
+if __name__ == '__main__':
+    raise SystemExit(cli())
