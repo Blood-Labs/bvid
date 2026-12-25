@@ -31,6 +31,32 @@ test "the test output needs no graphics card" {
     assert chosen(o.view_of(), "hwdec") == "no"
 }
 
+test "a file failure is exit 1 whatever stopped playback" {
+    assert exit_outcome(2, 1, true, .Shutdown, false) == (1u8, "file failure")
+    assert exit_outcome(2, 2, true, .Flush, false) == (1u8, "file failure")
+}
+
+test "a finished playlist is normal" {
+    assert exit_outcome(2, 2, false, .Shutdown, false) == (0u8, "normal")
+    assert exit_outcome(2, 2, false, .Drain, false) == (0u8, "normal")
+}
+
+test "quitting with pending files is normal" {
+    assert exit_outcome(3, 1, false, .Shutdown, true) == (0u8, "normal")
+}
+
+test "mpv stopping early is exit 4" {
+    assert exit_outcome(3, 1, false, .Shutdown, false) == (4u8, "mpv stopped before files finished")
+}
+
+test "a terminal flush failure is exit 5" {
+    assert exit_outcome(2, 2, false, .Flush, false) == (5u8, "terminal flush failed")
+}
+
+test "a terminal poll failure is exit 6" {
+    assert exit_outcome(2, 2, false, .Poll, false) == (6u8, "terminal poll failed")
+}
+
 test "keys become mpv commands" {
     assert mpv_command(.Seek { ms: -60000 }) == ["seek", "-60"]
     assert mpv_command(.Speed { tenths: -1 }) == ["add", "speed", "-0.1"]

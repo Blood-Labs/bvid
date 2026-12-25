@@ -65,9 +65,10 @@ def terminal(args, keys):
     return status, out.decode(errors='replace'), before, after
 
 
-def plain(*args):
+def plain(*args, also=None):
+    run_env = dict(env, **(also or {}))
     try:
-        r = subprocess.run([bvid, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=10)
+        r = subprocess.run([bvid, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=run_env, timeout=10)
     except subprocess.TimeoutExpired:
         return None, 'still running after 10 s'
     return r.returncode, r.stderr
@@ -81,4 +82,11 @@ check('space pauses', 'PAUSE' in out, repr(out[-600:]))
 for args, want in ((['--version'], 0), (['--bogus'], 2), (['/no/such/file.mp4'], 1), ([clip], 0)):
     got, err = plain(*args)
     check(f'{Path(args[0]).name} exits {want}', got == want, f'got {got}: {err[:300]}')
+got, err = plain(clip, also={'BVID_EXIT_REASON': '1'})
+check('a normal exit is reported', got == 0 and 'bvid: exit 0:' in err, f'got {got}: {err[-300:]!r}')
+missing = str(ROOT / 'fixtures/missing.mp4')
+got, err = plain(missing, also={'BVID_EXIT_REASON': '1'})
+check('a failed file is reported without its path', got == 1 and 'bvid: exit 1:' in err and missing not in err, f'got {got}: {err[-300:]!r}')
+status, out, _before, _after = terminal([clip, clip, clip], [b'q'])
+check('q quits a long playlist with 0', status == 0, f'status {status}: {out[-400:]!r}')
 raise SystemExit(bad > 0)

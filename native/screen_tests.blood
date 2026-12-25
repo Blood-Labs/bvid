@@ -20,7 +20,7 @@ fn play_in_child() -> str needs { MpvSys, XSys, std.Unsafe, std.sys.Clock } fail
     for i in 0..600 {
         s.move_to(box, (i % 100).to_i32(), 0)
         s.flush()
-        if p.next_event() is .Ended { failed } { out = if failed { "failed" } else { "played" }; break }
+        if p.next_event() is .Ended { reason } { out = if reason is .Error { "failed" } else { "played" }; break }
         std.sys.Clock.sleep(std.time.millis(10))
     }
     p.close()

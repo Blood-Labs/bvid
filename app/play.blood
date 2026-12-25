@@ -39,6 +39,19 @@ pub fn play_options(kitty: bool, fullscreen: bool, rows: u16, test_vo: str) -> V
     o
 }
 
+/// Why the play loop stopped. `Shutdown` means mpv closed; `Drain` means it never did.
+@derive(Copy, Eq, Show)
+pub enum ExitStop { Drain, Shutdown, Flush, Poll }
+
+/// The exit status and one reason word for it. A failed file wins over how we stopped.
+pub fn exit_outcome(queued: u32, done: u32, failed: bool, stop: ExitStop, quit: bool) -> (u8, str) {
+    if failed { return (1u8, "file failure") }
+    if stop is .Flush { return (5u8, "terminal flush failed") }
+    if stop is .Poll { return (6u8, "terminal poll failed") }
+    if stop is .Shutdown && !quit && done < queued { return (4u8, "mpv stopped before files finished") }
+    (0u8, "normal")
+}
+
 /// The mpv command for a key, or nothing.
 pub fn mpv_command(a: bvcore.Action) -> Vec<str> {
     match a {
@@ -80,13 +93,20 @@ priv fn read_state(p: bvnative.Player, help: bool) -> bvcore.PlayerState needs {
     }
 }
 
-/// Takes every waiting event. `.Some(ok)` once mpv has closed.
-priv fn drain(p: bvnative.Player, mut failed: bool) -> bool needs { bvnative.MpvSys, std.Unsafe } {
+/// Takes every waiting event. True once mpv has closed. A clean end counts as done; quit is its own flag.
+priv fn drain(p: bvnative.Player, mut failed: bool, mut done: u32, mut quit: bool) -> bool needs { bvnative.MpvSys, std.Unsafe } {
     loop {
         match p.next_event() {
             .None => return false
             .Shutdown => return true
-            .Ended { failed: bad } => { if bad { failed = true } }
+            .Ended { reason } => {
+                match reason {
+                    .Error => { failed = true }
+                    .Quit => { quit = true }
+                    .Eof | .Stop | .Redirect => { done += 1 }
+                    .Unknown => {}
+                }
+            }
             _ => {}
         }
     }
@@ -111,20 +131,29 @@ pub fn run_play(files: [str], kitty: bool, fullscreen: bool, plain: bool) -> i32
     }
     let lock = hold_lock()
     let failed = false
+    let queued: u32 = 0
+    let done: u32 = 0
+    let quit = false
     for f in files {
         let sent = try { p.command(["loadfile", f.clone(), "append-play"])?; true } catch { bvnative.MpvError { .. } => false, std.Malformed { .. } => false }
-        if !sent { say(plain, MARK_BAD, "cannot open $f"); failed = true }
+        if sent { queued += 1 } else { say(plain, MARK_BAD, "cannot open $f"); failed = true }
     }
-    if tty { controls(p, rows, mut failed) } else {
-        while !drain(p, mut failed) { std.sys.Clock.sleep(std.time.millis(50)) }
+    let stop: ExitStop = .Drain
+    if tty { stop = controls(p, rows, mut failed, mut done, mut quit) } else {
+        while !drain(p, mut failed, mut done, mut quit) { std.sys.Clock.sleep(std.time.millis(50)) }
+        stop = .Shutdown
     }
     p.close()
     if lock is .Some(l) { l.release() }
-    if failed { say(plain, MARK_BAD, "a file could not be played"); 1 } else { 0 }
+    let (code, reason) = exit_outcome(queued, done, failed, stop, quit)
+    if code != 0u8 || !(std.sys.Env.var("BVID_EXIT_REASON") ?? "").is_empty() {
+        std.sys.Stdio.eprintln("bvid: exit ${code}: $reason")
+    }
+    code.to_i32()
 }
 
-/// Draws the controls ten times a second and turns keys into mpv commands.
-priv fn controls(p: bvnative.Player, rows: u16, mut failed: bool) needs { std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, bvnative.MpvSys, std.Unsafe } {
+/// Draws the controls ten times a second and turns keys into mpv commands. Returns why it stopped.
+priv fn controls(p: bvnative.Player, rows: u16, mut failed: bool, mut done: u32, mut quit: bool) -> ExitStop needs { std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, bvnative.MpvSys, std.Unsafe } {
     let h = terminal.Host.open()
     let wake = terminal.WakeChannel.open()
     let rt = tui.Runtime.new<u32>(80, rows, ui.tokens.Theme.Dark, terminal.caps_from_env(), tui.RunConfig { title: "bvid" })
@@ -133,22 +162,24 @@ priv fn controls(p: bvnative.Player, rows: u16, mut failed: bool) needs { std.sy
     let scratch: [u8; 4096] = [0; 4096]
     let events: Vec<terminal.Event> = []
     let help = false
+    let stop: ExitStop = .Drain
     loop {
-        if drain(p, mut failed) { break }
+        if drain(p, mut failed, mut done, mut quit) { stop = .Shutdown; break }
         let state = read_state(p, help)
         // mpv's kitty output takes over the resize signal, so ask for the size each time.
         rt.note_host_size(h.size())
         rt.mark_dirty()
         rt.paint_with_canvas(h.now(), { mut v => draw(state, mut v) }, { _, _, mut _ => () })
         let _ = rt.commit()
-        if !rt.flush(mut h) { break }
-        if rt.poll_host(mut h, wake, h.now() + 100000000, mut scratch) < 0 { break }
+        if !rt.flush(mut h) { stop = .Flush; break }
+        if rt.poll_host(mut h, wake, h.now() + 100000000, mut scratch) < 0 { stop = .Poll; break }
         events.clear()
         rt.step_bytes(b"", h.now(), mut events)
         for ev in events {
             if ev is .Key { code, mods, kind, .. } && kind != terminal.KEY_RELEASE {
                 let action = key_action(code, mods)
                 if action is .ToggleHelp { help = !help }
+                if action is .Quit { quit = true }
                 let words = mpv_command(action)
                 if !words.is_empty() { let _ = try { p.command(words.view_of())?; true } catch { bvnative.MpvError { .. } => false, std.Malformed { .. } => false } }
             }
@@ -156,4 +187,5 @@ priv fn controls(p: bvnative.Player, rows: u16, mut failed: bool) needs { std.sy
     }
     terminal.WakeChannel.close(move wake)
     let _ = h.close()
+    stop
 }

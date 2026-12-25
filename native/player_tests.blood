@@ -20,7 +20,7 @@ test "plays a clip to its end" {
         let p = Player.open(QUIET)?
         let (e, at) = play_through(p, "fixtures/wide8.mp4")?
         p.close()
-        assert e == .Ended { failed: false }
+        assert e == .Ended { reason: .Eof }
         assert at > 1.0
     }
 }
@@ -30,7 +30,7 @@ test "loads a name with spaces, quotes and a hash" {
         let p = Player.open(QUIET)?
         let (e, at) = play_through(p, "fixtures/odd name's #1 \"x\".mp4")?
         p.close()
-        assert e == .Ended { failed: false }
+        assert e == .Ended { reason: .Eof }
         assert at > 1.0
     }
 }
@@ -40,8 +40,18 @@ test "a missing file ends as failed" {
         let p = Player.open(QUIET)?
         let (e, _) = play_through(p, "fixtures/missing.mp4")?
         p.close()
-        assert e == .Ended { failed: true }
+        assert e == .Ended { reason: .Error }
     }
+}
+
+test "end reasons map from mpv codes" {
+    assert end_reason(0) == .Eof
+    assert end_reason(1) == .Unknown
+    assert end_reason(2) == .Stop
+    assert end_reason(3) == .Quit
+    assert end_reason(4) == .Error
+    assert end_reason(5) == .Redirect
+    assert end_reason(9) == .Unknown
 }
 
 test "an unknown option is refused by name" {

@@ -17,8 +17,12 @@ pub shareable extern service MpvSys {
 @derive(Eq, Show)
 pub struct MpvError { what: str, code: i32 }
 
+/// Why mpv ended a file. The codes match libmpv's `mpv_end_file_reason`.
 @derive(Copy, Eq, Show)
-pub enum Event { None, Loaded, Ended { failed: bool }, Shutdown, Other }
+pub enum EndReason { Eof, Stop, Quit, Error, Redirect, Unknown }
+
+@derive(Copy, Eq, Show)
+pub enum Event { None, Loaded, Ended { reason: EndReason }, Shutdown, Other }
 
 pub struct Player { priv raw: u64 }
 
@@ -68,6 +72,18 @@ pub fn Player.set(p: Player, name: str, value: str) needs { MpvSys } fails { Mpv
     }
 }
 
+/// `mpv_end_file_reason` to the reason we show. 1 is unused by libmpv.
+pub fn end_reason(code: i32) -> EndReason {
+    match code {
+        0 => .Eof
+        2 => .Stop
+        3 => .Quit
+        4 => .Error
+        5 => .Redirect
+        _ => .Unknown
+    }
+}
+
 /// Returns `None` at once when nothing happened.
 pub fn Player.next_event(p: Player) -> Event needs { MpvSys, std.Unsafe } {
     let at = MpvSys.wait_event(p.raw, 0.0)
@@ -77,9 +93,9 @@ pub fn Player.next_event(p: Player) -> Event needs { MpvSys, std.Unsafe } {
     if id == 1 { return .Shutdown }
     if id == 8 { return .Loaded }
     if id == 7 {
-        // struct mpv_event_end_file starts with int reason; 4 is an error.
+        // struct mpv_event_end_file starts with int reason.
         let data = std.ffi.Ptr.from_raw<u64>(at + 16).read()
-        return .Ended { failed: std.ffi.Ptr.from_raw<i32>(data).read() == 4 }
+        return .Ended { reason: end_reason(std.ffi.Ptr.from_raw<i32>(data).read()) }
     }
     .Other
 }
