@@ -2,6 +2,12 @@
 
 Build bvid using the [README](../README.md), then generate four small clips and exercise the player on a virtual display. Run from the project root with the same Blood environment. These checks need Python 3, Xvfb and xauth.
 
+## Gauntlet
+
+**Action** — Run `scripts/gauntlet`.
+
+**Expected** — `gauntlet: 6/6 green` in about 20 s: build, type check, zero-warning lint, 162 tests (floor 160), the play smoke checks and the exit-path smoke checks. It unsets `DISPLAY` and `BVID_VO`, so no step reaches a real screen, and it exits 0 only when every step passes.
+
 ## Workspace
 
 **Action** — Run `scripts/fixtures`, then `blood check` and `BVID_TEST_X11=1 xvfb-run -a blood test`.

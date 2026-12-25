@@ -57,6 +57,17 @@ test "a terminal poll failure is exit 6" {
     assert exit_outcome(2, 2, false, .Poll, false) == (6u8, "terminal poll failed")
 }
 
+test "a flush failure outranks a quit and a poll failure" {
+    assert exit_outcome(2, 2, false, .Flush, true) == (5u8, "terminal flush failed")
+    assert exit_outcome(2, 2, false, .Flush, false) == (5u8, "terminal flush failed")
+}
+
+test "a poll failure outranks an early stop, and a file failure outranks both" {
+    assert exit_outcome(3, 1, false, .Poll, false) == (6u8, "terminal poll failed")
+    assert exit_outcome(3, 1, true, .Poll, false) == (1u8, "file failure")
+    assert exit_outcome(3, 1, true, .Flush, true) == (1u8, "file failure")
+}
+
 test "keys become mpv commands" {
     assert mpv_command(.Seek { ms: -60000 }) == ["seek", "-60"]
     assert mpv_command(.Speed { tenths: -1 }) == ["add", "speed", "-0.1"]

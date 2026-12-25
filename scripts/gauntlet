@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# The full bvid check in one command: build, type check, zero-warning lint,
+# workspace tests, both smoke suites. Exit 0 only when every step passes.
+#
+# usage: scripts/gauntlet [--help]
+#
+# Needs the Blood environment from README.md: blood on PATH or under
+# ~/.blood/bin, Clang/LLD, libmpv.so.2, Xvfb, xauth and Python 3. It unsets
+# DISPLAY and BVID_VO so nothing reaches a real screen; the X11 tests start
+# their own virtual display. Tests are run with verdict caching off.
+#
+# The test floor guards against a suite that silently ran nothing. Raise it
+# when tests are added; growth above the floor always passes.
+set -uo pipefail
+case "${1:-}" in
+  -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  "") ;;
+  *) echo "usage: scripts/gauntlet [--help]" >&2; exit 2 ;;
+esac
+root=$(cd "$(dirname "$0")/.." && pwd) || exit 2
+cd "$root" || exit 2
+export PATH="$HOME/.blood/bin:$PATH"
+export BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+export BLOOD_NO_VERDICT_CACHE=1
+unset DISPLAY WAYLAND_DISPLAY BVID_VO
+min_tests=160
+logs=$(mktemp -d) || exit 2
+trap 'rm -rf "$logs"' EXIT
+bad=0
+steps=0
+
+ok() {
+  steps=$((steps + 1))
+  echo "✅ $1"
+}
+
+no() {
+  steps=$((steps + 1))
+  bad=$((bad + 1))
+  echo "❌ $1 (exit $2)"
+  tail -n 15 "$3" | sed 's/^/   /'
+}
+
+step() {
+  name=$1
+  shift
+  "$@" >"$logs/$name" 2>&1
+  rc=$?
+  if [ $rc -eq 0 ]; then ok "$name"; else no "$name" "$rc" "$logs/$name"; fi
+}
+
+step build blood build bvid.main -o bvid
+step check blood check
+step lint blood lint
+
+BVID_TEST_X11=1 xvfb-run -a blood test >"$logs/tests" 2>&1
+rc=$?
+passed=$(grep -oE 'passed=[0-9]+' "$logs/tests" | tail -1 | cut -d= -f2)
+failed=$(grep -oE 'failed=[0-9]+' "$logs/tests" | tail -1 | cut -d= -f2)
+if [ $rc -eq 0 ] && [ "${failed:-1}" -eq 0 ] && [ "${passed:-0}" -ge "$min_tests" ]; then
+  ok "tests — ${passed} passed, floor $min_tests"
+else
+  no "tests — ${passed:-0} passed, ${failed:-?} failed, floor $min_tests" "$rc" "$logs/tests"
+fi
+
+step "smoke play" scripts/smoke play ./bvid
+step "smoke exits" scripts/smoke-exits ./bvid
+
+if [ $bad -eq 0 ]; then
+  echo "gauntlet: $steps/$steps green"
+else
+  echo "gauntlet: $bad of $steps failed"
+  exit 1
+fi

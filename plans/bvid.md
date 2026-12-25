@@ -380,6 +380,14 @@ adds one path-free `bvid: exit N: reason` line; codes 4–6 print it without the
 - Unproven: which code a real fullscreen quit produces, and whether it is a shutdown, a flush or an
   X11 error. That is the point of the next run.
 
+### One-command gauntlet (2026-12-25, 02:05)
+
+- `scripts/gauntlet` runs build, type check, zero-warning lint, the workspace tests (floor 160),
+  `scripts/smoke play` (11) and `scripts/smoke-exits` (4): `gauntlet: 6/6 green` in about 20 s.
+  It unsets `DISPLAY`, `WAYLAND_DISPLAY` and `BVID_VO`, so no step can reach a real screen.
+- Two exit-precedence tests were added: a flush failure outranks a quit, a poll failure outranks an
+  early stop, and a file failure outranks both. Tests are now 162.
+
 ### Lint is clean (2026-12-25, 01:45)
 
 The two inherited warnings are fixed, which also repairs the worker done-check:
