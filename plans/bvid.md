@@ -380,7 +380,7 @@ adds one path-free `bvid: exit N: reason` line; codes 4–6 print it without the
 - Unproven: which code a real fullscreen quit produces, and whether it is a shutdown, a flush or an
   X11 error. That is the point of the next run.
 
-### One-command gauntlet (2026-12-25, 02:05)
+### One-command gauntlet (2026-12-25, 00:36)
 
 - `scripts/gauntlet` runs build, type check, zero-warning lint, the workspace tests (floor 160),
   `scripts/smoke play` (11) and `scripts/smoke-exits` (4): `gauntlet: 6/6 green` in about 20 s.
@@ -388,7 +388,7 @@ adds one path-free `bvid: exit N: reason` line; codes 4–6 print it without the
 - Two exit-precedence tests were added: a flush failure outranks a quit, a poll failure outranks an
   early stop, and a file failure outranks both. Tests are now 162.
 
-### Lint is clean (2026-12-25, 01:45)
+### Lint is clean (2026-12-25, 00:33)
 
 The two inherited warnings are fixed, which also repairs the worker done-check:
 
@@ -400,7 +400,7 @@ The two inherited warnings are fixed, which also repairs the worker done-check:
   native/player.blood 2` → PASS with 5 tests; before this, lint's exit 1 failed every worker card.
 - 160/160 tests, 11/11 play smoke and 4/4 exit smoke unchanged.
 
-### The failure exits are forced end to end (2026-12-25, 00:55)
+### The failure exits are forced end to end (2026-12-25, 00:27)
 
 `scripts/smoke-exits` forces the three stops that had unit tests only. It runs without the real screen:
 one case uses an isolated `MPV_HOME` plus an IPC socket under Xvfb, the other two a pseudo-terminal.
