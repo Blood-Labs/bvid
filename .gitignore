@@ -7,3 +7,4 @@
 *.log
 .swarm
 .harness/
+__pycache__/
