@@ -356,7 +356,7 @@ Adopt **zero-copy** first: it names the exact fault in both of today's players.
 
 The app builds as `bvid`. File playback and `copies` work. The saver, wallpaper, GUI and desktop integration are pending. Earlier measurements below came from the original checkout.
 
-**Next step** — One approved real-screen run now records the process exit code, the reason line and mpv's own log privately (`BVID_EXIT_REASON=1`). Disable personal mpv scripts. Keep real clip names, paths and frames out of Git and worker prompts. A nonzero code names the stop cause; the renderer is not changed before that. Check the 1% drop and 500 ms startup targets separately. Prior window appearance took 0.8–3.7 s.
+**Next step** — One approved real-screen run now records the process exit code, the reason line and mpv's own log privately (`BVID_EXIT_REASON=1`). Codes 4, 5 and 6 are already forced end to end on a virtual display (`scripts/smoke-exits`), so the real run only has to name which code a fullscreen quit produces. Disable personal mpv scripts. Keep real clip names, paths and frames out of Git and worker prompts. A nonzero code names the stop cause; the renderer is not changed before that. Check the 1% drop and 500 ms startup targets separately. Prior window appearance took 0.8–3.7 s.
 
 - [x] `measure`, `bootstrap`
 - [x] `native` bindings for libmpv, locking and X11 windows. Six-player measurements are below.
@@ -379,6 +379,31 @@ adds one path-free `bvid: exit N: reason` line; codes 4–6 print it without the
   nothing.
 - Unproven: which code a real fullscreen quit produces, and whether it is a shutdown, a flush or an
   X11 error. That is the point of the next run.
+
+### The failure exits are forced end to end (2026-12-25, 00:55)
+
+`scripts/smoke-exits` forces the three stops that had unit tests only. It runs without the real screen:
+one case uses an isolated `MPV_HOME` plus an IPC socket under Xvfb, the other two a pseudo-terminal.
+
+| Code | Forced by | Observed |
+|---|---|---|
+| 4, mpv stopped before files finished | playback starts, then the playlist is emptied with three files queued | `exit 4`, reason line, no clip path |
+| 5, terminal flush failed | two pseudo-terminals, only the output master closed | exit 5 |
+| 6, terminal poll failed | one pseudo-terminal, its master closed | exit 6 |
+
+- 8 repeated runs, 4 checks each, all green. The first version emptied the playlist before bvid had queued
+  the files and flaked once with exit 0; it now waits for `time-pos` > 0.1 s before clearing.
+- No ambient `DISPLAY` in any run; the config-using case has a throwaway `MPV_HOME`; generated fixture only.
+  Codes 0–3 are unchanged.
+- A no-display run exits 1 (`file failure`), while the plan lists no display under 3 (`cannot start`).
+  Recorded, not changed: 0–3 stay frozen until a cause is named.
+- Config precedence, tested headlessly: with an empty `MPV_HOME` and no display, bvid's `gpu-next` output
+  fails (exit 1); the same run with `vo=null` in `mpv.conf` exits 0. So `mpv.conf` does override the options
+  bvid sets. Kevin's `mpv.conf` has no `vo=` or `profile=` line, so it cannot undo Vulkan; its only
+  playback script is `play-count.lua`, which tests never load because they use an isolated `MPV_HOME`.
+- Still open: which code a real fullscreen quit produces, the 1% drop target and the 500 ms startup.
+  Startup is measurable only on the real screen; virtual runs show bvid adding under 10 ms to mpv's own
+  250 ms first frame, so the bvid terminal loop is not the suspect.
 
 ### Lag report on a real window (2026-12-24, 20:33): fixed by Vulkan output
 

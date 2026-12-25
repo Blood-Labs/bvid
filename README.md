@@ -30,7 +30,7 @@ Put `copies` first. Omit `--dry-run` to write smaller versions of eligible clips
 
 Run the [fixture checks](docs/smoke-tests.md). The [project plan](plans/bvid.md) tracks the remaining work and prior measurements. Fullscreen playback can quit unexpectedly or drop frames under load.
 
-A run now exits 0 for normal play, 1 for a file failure, 2 for bad arguments, 3 when mpv cannot start, 4 when mpv stops before the files finish, 5 on a terminal flush failure and 6 on a poll failure. `BVID_EXIT_REASON=1` adds one `bvid: exit N: reason` line without paths. For an approved real-screen run, `scripts/diagnose-quit --fullscreen -- <clip>` adds mpv's own log through a throwaway MPV_HOME and keeps clip names and logs private.
+A run now exits 0 for normal play, 1 for a file failure, 2 for bad arguments, 3 when mpv cannot start, 4 when mpv stops before the files finish, 5 on a terminal flush failure and 6 on a poll failure. `BVID_EXIT_REASON=1` adds one `bvid: exit N: reason` line without paths. `scripts/smoke-exits ./bvid` forces 4, 5 and 6 on a virtual display, so none of them needs the real screen. For an approved real-screen run, `scripts/diagnose-quit --fullscreen -- <clip>` adds mpv's own log through a throwaway MPV_HOME and keeps clip names and logs private.
 
 The saver, wallpaper, separate GUI and desktop installation are still planned, even where listed in help.
 

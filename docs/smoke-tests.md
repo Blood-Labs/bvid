@@ -20,6 +20,12 @@ Build bvid using the [README](../README.md), then generate four small clips and 
 
 **Expected** — `exit=0` and `reason=bvid: exit 0: normal` for a complete run; 4, 5 or 6 name an early stop. Keep the clip name and the log private; never paste either.
 
+## Exit paths (virtual display)
+
+**Action** — Run `scripts/smoke-exits ./bvid`.
+
+**Expected** — Four passing checks, about 5 s. Exit 4 when an isolated `MPV_HOME` under Xvfb opens an IPC socket, playback starts and the playlist is emptied with files still queued; exit 5 when only the output terminal closes; exit 6 when one closed terminal makes the next poll fail; and no clip path in the exit-4 output. Codes 4–6 print their reason line without `BVID_EXIT_REASON`.
+
 ## Copies
 
 **Action** — Run `./bvid copies --plain --dry-run fixtures`.
