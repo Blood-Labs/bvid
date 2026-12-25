@@ -352,6 +352,8 @@ Adopt **zero-copy** first: it names the exact fault in both of today's players.
 
 ## Progress
 
+- [x] [Eco handoff](../docs/handoffs/bvid-eco.md) — One lead delegated the exit review to one worker. Virtual fullscreen exited 0. The hardware cause remains open.
+
 The app builds as `bvid`. File playback and `copies` work. The saver, wallpaper, GUI and desktop integration are pending. Earlier measurements below came from the original checkout.
 
 **Next step** — Investigate the intermittent fullscreen exit before changing the renderer. With permission to use the screen, capture the process exit code, stderr and mpv diagnostics privately. Disable personal mpv scripts. Keep real clip names, paths and frames out of Git and worker prompts. Check the 1% drop and 500 ms startup targets separately. Prior window appearance took 0.8–3.7 s.
