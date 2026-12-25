@@ -12,7 +12,13 @@ Build bvid using the [README](../README.md), then generate four small clips and 
 
 **Action** — Run `./bvid --version` and `scripts/smoke play ./bvid`.
 
-**Expected** — bvid 0.1.0 and eight passing checks covering quit, terminal restoration, title, pause, version, invalid arguments, a missing file and playback to completion.
+**Expected** — bvid 0.1.0 and eleven passing checks covering quit (single and multi-file), terminal restoration, title, pause, version, invalid arguments, a missing file, playback to completion and two `BVID_EXIT_REASON=1` lines: one `bvid: exit 0:` for a normal run and one `bvid: exit 1:` without the clip path.
+
+## Fullscreen diagnostic (needs approval)
+
+**Action** — With Kevin's explicit approval, run `scripts/diagnose-quit --fullscreen -- <private clip>` on the real screen. It runs bvid once with a throwaway `MPV_HOME` (a log file only, no personal config or scripts) and prints the exit code, the `bvid: exit N:` reason and the log line count. Add `--keep` to keep the log. `BVID_VO` makes bvid disable its config, so expect `logLines=0` in virtual runs and a populated log only on the real run.
+
+**Expected** — `exit=0` and `reason=bvid: exit 0: normal` for a complete run; 4, 5 or 6 name an early stop. Keep the clip name and the log private; never paste either.
 
 ## Copies
 

@@ -356,11 +356,29 @@ Adopt **zero-copy** first: it names the exact fault in both of today's players.
 
 The app builds as `bvid`. File playback and `copies` work. The saver, wallpaper, GUI and desktop integration are pending. Earlier measurements below came from the original checkout.
 
-**Next step** — Investigate the intermittent fullscreen exit before changing the renderer. With permission to use the screen, capture the process exit code, stderr and mpv diagnostics privately. Disable personal mpv scripts. Keep real clip names, paths and frames out of Git and worker prompts. Check the 1% drop and 500 ms startup targets separately. Prior window appearance took 0.8–3.7 s.
+**Next step** — One approved real-screen run now records the process exit code, the reason line and mpv's own log privately (`BVID_EXIT_REASON=1`). Disable personal mpv scripts. Keep real clip names, paths and frames out of Git and worker prompts. A nonzero code names the stop cause; the renderer is not changed before that. Check the 1% drop and 500 ms startup targets separately. Prior window appearance took 0.8–3.7 s.
 
 - [x] `measure`, `bootstrap`
 - [x] `native` bindings for libmpv, locking and X11 windows. Six-player measurements are below.
 - [ ] Meet the fullscreen and six-player performance targets consistently.
+
+### Exit causes are observable (2026-12-24, 22:40): ready for one real run
+
+`bvid` carries mpv's end-file reason (eof, stop, quit, error, redirect) and returns why playback stopped:
+0 normal, 1 file failure, 2 usage, 3 mpv start, 4 mpv stopped before files finished, 5 terminal flush
+failure, 6 terminal poll failure. A quit counts as normal even with files pending. `BVID_EXIT_REASON=1`
+adds one path-free `bvid: exit N: reason` line; codes 4–6 print it without the flag.
+
+- Verified on generated clips: 160 tests in Xvfb, 11 smoke checks, normal and PTY exits 0, missing file
+  1, multi-file q 0. Codes 4, 5 and 6 are unit-tested but not forced end to end.
+- `scripts/diagnose-quit` runs one bvid session with a throwaway `MPV_HOME` (log file only, no personal
+  config or scripts) and prints exit code, reason and log line count. Verified under Xvfb: no-BVID_VO
+  logs about 1,250 lines, `BVID_VO` logs none because bvid disables its config, missing clip is exit 2,
+  bad binary 3, SIGINT 130. One worker check accidentally ran with the ambient real `DISPLAY` and a
+  two-second virtual fixture before the lead's constraint was applied; it opened one window and changed
+  nothing.
+- Unproven: which code a real fullscreen quit produces, and whether it is a shutdown, a flush or an
+  X11 error. That is the point of the next run.
 
 ### Lag report on a real window (2026-12-24, 20:33): fixed by Vulkan output
 

@@ -22,13 +22,14 @@ Reuse the same worker serially. The lead scopes each task, checks the diff and r
 
 ## Current State
 
-Local main at the start of review was `57e9b58`. File playback and copies work. The saver, wallpaper, GUI and desktop integration remain pending. Two pre-existing lint warnings remain.
+Review started on local main `57e9b58`; main is unchanged. Tonight's work is on `night/2026-12-24-exit-reason` (local commit `9a54eee`, no remote). File playback and copies work. The saver, wallpaper, GUI and desktop integration remain pending. Two pre-existing lint warnings remain.
 
 ## Evidence and Failed Attempts
 
 - DC1 — met. The worker traced the exits. The lead checked [the event loop](../../app/play.blood#L84) and [native events](../../native/player.blood#L72). A failed terminal flush or negative poll breaks the loop without setting the failure flag. Either can return 0 if no earlier failure occurred. Shutdown preserves prior errors. Exit status alone cannot identify the exit path.
-- DC2 — met for fixtures. Virtual fullscreen exited 0 both directly and through a pseudo-terminal. A missing fixture exited 1 both directly and in a pseudo-terminal using `script -e`, which propagates the child status.
-- DC3 — open. [Previous measurements](../../plans/bvid.md#progress) include three unexpected quits, high-load drops and slow startup. Both two-second virtual tests bypass Vulkan. Only the pseudo-terminal run exercises the controls loop. It cannot establish the cause.
+- DC2 — met for fixtures, and now extended. Virtual fullscreen exited 0 directly and through a pseudo-terminal; a missing fixture exited 1 both ways using `script -e`. [The event loop](../../app/play.blood#L42) now carries mpv's end-file reason and returns 0 normal, 1 file failure, 2 usage, 3 mpv start, 4 mpv stopped before files finished, 5 terminal flush, 6 terminal poll. Quit counts as normal with files pending. `BVID_EXIT_REASON=1` prints one path-free `bvid: exit N: reason` line.
+- Verification — 160 tests in Xvfb (fresh, no cached verdicts), 11 smoke checks, `blood check` and build clean, lint at the same two pre-existing warnings. Direct and PTY runs agree on 0 and 1.
+- DC3 — open. [Previous measurements](../../plans/bvid.md#progress) include three unexpected quits, high-load drops and slow startup. Virtual runs bypass Vulkan and the real compositor, so they cannot establish the cause. Codes 4, 5 and 6 are unit-tested but not forced end to end.
 
 ## Artifacts
 
@@ -36,10 +37,10 @@ Local main at the start of review was `57e9b58`. File playback and copies work. 
 
 ## Blockers
 
-A real fullscreen reproduction needs display access and private diagnostics. No fresh hardware measurements exist.
+A real fullscreen reproduction needs display access and private diagnostics. No fresh hardware measurements exist, and tonight used no real screen.
 
 ## Ordered Next Actions
 
-1. **Owner** — Eco lead. **Action** — Run `timeout 12s xvfb-run -a env BVID_VO=x11 ./bvid --fullscreen fixtures/wide8.mp4 </dev/null`. **Expected** — Exit 0. **Stop if** — The baseline fails or the binary is missing.
-2. **Owner** — Same eco worker on the next implementation request. **Action** — Start with a failing diagnostic test in `scripts/smoke` for the terminal path. Distinguish mpv shutdown, flush failure and poll failure in `app/play.blood` without logging paths. **Expected** — An opt-in reason for each exit with normal playback unchanged. **Stop if** — Reproduction requires a real display or additional scope.
-3. **Owner** — Eco lead. **Action** — Inspect the changes and repeat `scripts/smoke play ./bvid` with a fresh build. **Expected** — Existing checks and new diagnostic cases pass. **Stop if** — A check fails or evidence is inconclusive.
+1. **Owner** — Kevin, after explicit approval. **Action** — One real-screen run: `scripts/diagnose-quit --fullscreen -- <private clip>`. It replaces personal mpv config with a log-only `MPV_HOME`; keep the stdout, exit code and log private, and give the lead only code and reason. **Expected** — The exit code and reason the quit produces. **Stop if** — Adding a screen test needs a decision you have not given.
+2. **Owner** — Eco lead on resume. **Action** — Read the private code/reason only, update DC3, and check the 1% drop and 500 ms startup targets separately. **Expected** — A named cause or a narrowed suspect. **Stop if** — Evidence stays ambiguous; then instrument further before any renderer change.
+3. **Owner** — Eco lead. **Action** — Keep `scripts/smoke play ./bvid` and the 160-test Xvfb run green on every change. **Expected** — Normal play still exits 0 with empty stderr. **Stop if** — A check fails.
