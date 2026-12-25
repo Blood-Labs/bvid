@@ -131,7 +131,7 @@ Packages: `core/` (`bvcore`, no system access), `native/` (`bvnative`: libmpv, X
 `native/` offers this, and nothing else touches a raw pointer:
 
 ```blood
-pub enum Event { None, Loaded, Ended { failed: bool }, Shutdown, Other }
+pub enum Event { None, Loaded, Ended { reason: EndReason }, Restart, Shutdown, Other }
 pub fn Player.open(options: [(str, str)]) -> Player fails { MpvError }
 pub fn Player.command(p: Player, args: [str]) fails { MpvError }   // mpv_command_async with an argument array
 pub fn Player.get(p: Player, name: str) -> Option<str>
@@ -142,6 +142,9 @@ pub fn Screen.open() -> Screen fails { XError }
 pub fn Screen.cover(s: Screen, r: Rect, bottom: bool) -> u64       // unmanaged window; bottom = lowered and click-through
 pub fn Screen.child(s: Screen, parent: u64, r: Rect) -> u64
 pub fn Screen.move_to(s: Screen, win: u64, x: i32, y: i32)
+pub fn Screen.resize(s: Screen, win: u64, w: u32, h: u32)              // effect at next flush; w,h >= 1
+pub fn Screen.hide(s: Screen, win: u64)                                // effect at next flush
+pub fn Screen.show(s: Screen, win: u64)                                // effect at next flush
 pub fn Screen.flush(s: Screen)
 pub fn Screen.close(move s: Screen)
 pub fn Lock.shared(path: str) -> Lock fails { std.os.Errno }
@@ -361,6 +364,23 @@ The app builds as `bvid`. File playback and `copies` work. The saver, wallpaper,
 - [x] `measure`, `bootstrap`
 - [x] `native` bindings for libmpv, locking and X11 windows. Six-player measurements are below.
 - [ ] Meet the fullscreen and six-player performance targets consistently.
+
+### Bondly embed passed; Screen API and restart event added (2026-12-25)
+
+Bondly (a Blood port of Fondly) embeds `native/` at `88dd19d` and ran the go/no-go four times with
+mpv's Vulkan output in its own child window, moved, resized and full-screened for 30 s in i3:
+4/4 PASS, 28 samples each, no blank frame, `dropped=0`, `decoder_dropped=0`, 4 keys reached Bondly,
+the controls bar visible and gone 2 s after full screen, GPU 6269/6780/6272 MiB. The full-screen
+quit bug did not reproduce. Reply with answers and caveats:
+[bvid-bondly.md](../docs/handoffs/bvid-bondly.md).
+
+- [x] `Screen.resize(win, w, h)`, `Screen.hide(win)` and `Screen.show(win)`; X11 tests prove the
+  geometry and map state (320x180 → 200x100, odd 201x99, viewable → unmapped → viewable).
+- [x] `Event.Restart` for `MPV_EVENT_PLAYBACK_RESTART` (id 21), so a placeholder picture can be
+  cleared at the real signal instead of guessing from `time-pos`. The player test sees it before
+  `Ended`.
+- [ ] Bondly's X11 reconfigure finding (mpv recreates its own window, so the id changes) is
+  documented on the Screen calls but not reproduced here; no real-screen mpv reconfigure run.
 
 ### Exit causes are observable (2026-12-24, 22:40): ready for one real run
 

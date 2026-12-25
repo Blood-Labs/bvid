@@ -21,8 +21,11 @@ pub struct MpvError { what: str, code: i32 }
 @derive(Copy, Eq, Show)
 pub enum EndReason { Eof, Stop, Quit, Error, Redirect, Unknown }
 
+/// `Restart` is libmpv's `MPV_EVENT_PLAYBACK_RESTART`: playback has (re)started, after a load or
+/// a seek. Bondly measured it as the point where the real picture appears, so it is the signal
+/// for clearing a placeholder instead of guessing from `time-pos`.
 @derive(Copy, Eq, Show)
-pub enum Event { None, Loaded, Ended { reason: EndReason }, Shutdown, Other }
+pub enum Event { None, Loaded, Ended { reason: EndReason }, Restart, Shutdown, Other }
 
 pub struct Player { priv raw: u64 }
 
@@ -84,20 +87,32 @@ pub fn end_reason(code: i32) -> EndReason {
     }
 }
 
+/// Events libmpv sends with no payload, keyed by its `mpv_event_id`. `7` (end-file) carries a
+/// reason, so `next_event` reads that one itself.
+priv fn event_without_data(id: i32) -> Option<Event> {
+    match id {
+        0 => .Some(Event.None)
+        1 => .Some(.Shutdown)
+        8 => .Some(.Loaded)
+        21 => .Some(.Restart)
+        _ => .None
+    }
+}
+
 /// Returns `None` at once when nothing happened.
 pub fn Player.next_event(p: Player) -> Event needs { MpvSys, std.Unsafe } {
     let at = MpvSys.wait_event(p.raw, 0.0)
     // struct mpv_event { int id; int error; uint64_t userdata; void *data; }
     let id = std.ffi.Ptr.from_raw<i32>(at).read()
-    if id == 0 { return .None }
-    if id == 1 { return .Shutdown }
-    if id == 8 { return .Loaded }
     if id == 7 {
         // struct mpv_event_end_file starts with int reason.
         let data = std.ffi.Ptr.from_raw<u64>(at + 16).read()
         return .Ended { reason: end_reason(std.ffi.Ptr.from_raw<i32>(data).read()) }
     }
-    .Other
+    match event_without_data(id) {
+        .Some(e) => e
+        .None => .Other
+    }
 }
 
 pub fn Player.close(move p: Player) needs { MpvSys } { MpvSys.terminate(p.raw) }

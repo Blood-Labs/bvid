@@ -12,15 +12,33 @@ priv struct WindowLook {
     override_redirect: i32 = 0, pad3: i32 = 0, colormap: u64 = 0, cursor: u64 = 0
 }
 
+/// XWindowAttributes on 64-bit Linux, 136 bytes. `map_state` is 0 unmapped, 1 unviewable, 2 viewable.
+@repr(C)
+priv struct WindowAttrs {
+    x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, border: i32 = 0, depth: i32 = 0
+    visual: u64 = 0, root: u64 = 0
+    klass: i32 = 0, bit_gravity: i32 = 0, win_gravity: i32 = 0, backing_store: i32 = 0
+    backing_planes: u64 = 0, backing_pixel: u64 = 0
+    save_under: i32 = 0, pad: i32 = 0
+    colormap: u64 = 0
+    map_installed: i32 = 0, map_state: i32 = 0
+    all_event_masks: i64 = 0, your_event_mask: i64 = 0, do_not_propagate_mask: i64 = 0
+    override_redirect: i32 = 0, pad2: i32 = 0
+    screen: u64 = 0
+}
+
 pub shareable extern service XSys {
     priv fn open_display(name: Option<std.ffi.CStr>) -> u64 = "XOpenDisplay"
     priv fn close_display(d: u64) -> i32 = "XCloseDisplay"
     priv fn root(d: u64) -> u64 = "XDefaultRootWindow"
     priv fn create(d: u64, parent: u64, x: i32, y: i32, w: u32, h: u32, border: u32, depth: i32, class: u32, visual: u64, mask: u64, look: WindowLook) -> u64 = "XCreateWindow"
     priv fn map(d: u64, w: u64) -> i32 = "XMapWindow"
+    priv fn unmap(d: u64, w: u64) -> i32 = "XUnmapWindow"
     priv fn lower(d: u64, w: u64) -> i32 = "XLowerWindow"
     priv fn raise(d: u64, w: u64) -> i32 = "XRaiseWindow"
     priv fn move_window(d: u64, w: u64, x: i32, y: i32) -> i32 = "XMoveWindow"
+    priv fn resize_window(d: u64, w: u64, width: u32, height: u32) -> i32 = "XResizeWindow"
+    priv fn window_attrs(d: u64, w: u64, mut attrs: WindowAttrs) -> i32 = "XGetWindowAttributes"
     priv fn flush(d: u64) -> i32 = "XFlush"
     priv fn sync(d: u64, discard: i32) -> i32 = "XSync"
     priv fn make_region(d: u64, rects: u64, count: i32) -> u64 = "XFixesCreateRegion"
@@ -72,6 +90,31 @@ pub fn Screen.child(s: Screen, parent: u64, x: i32, y: i32, w: u32, h: u32) -> u
 
 /// Takes effect at the next `flush`.
 pub fn Screen.move_to(s: Screen, win: u64, x: i32, y: i32) needs { XSys } { let _ = XSys.move_window(s.display, win, x, y) }
+
+/// Takes effect at the next `flush`. `w` and `h` must be at least 1: Xlib treats a zero size as
+/// BadValue and its default error handler ends the process.
+///
+/// mpv destroys and recreates its X window when it reconfigures the video output, so re-query
+/// the child window id after a reconfigure. Only pass an id bvid created: Xlib ends the
+/// process when a request names a stale window.
+pub fn Screen.resize(s: Screen, win: u64, w: u32, h: u32) needs { XSys } { let _ = XSys.resize_window(s.display, win, w, h) }
+
+/// Takes effect at the next `flush`. Pair it with `show` to bring the same window back.
+///
+/// mpv destroys and recreates its X window when it reconfigures the video output, so re-query
+/// the child window id after a reconfigure. Only pass an id bvid created: Xlib ends the
+/// process when a request names a stale window.
+pub fn Screen.hide(s: Screen, win: u64) needs { XSys } { let _ = XSys.unmap(s.display, win) }
+
+/// Takes effect at the next `flush`. Shows a window made here again after `hide`.
+pub fn Screen.show(s: Screen, win: u64) needs { XSys } { let _ = XSys.map(s.display, win) }
+
+/// The window's width, height and map state (`0` unmapped, `1` unviewable, `2` viewable).
+priv fn window_state(s: Screen, win: u64) -> Option<(i32, i32, i32)> needs { XSys } {
+    let attrs = WindowAttrs {}
+    if XSys.window_attrs(s.display, win, mut attrs) == 0 { return .None }
+    .Some((attrs.w, attrs.h, attrs.map_state))
+}
 
 pub fn Screen.flush(s: Screen) needs { XSys } { let _ = XSys.flush(s.display) }
 

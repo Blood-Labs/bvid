@@ -23,7 +23,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 export BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
 export BLOOD_NO_VERDICT_CACHE=1
 unset DISPLAY WAYLAND_DISPLAY BVID_VO
-min_tests=160
+min_tests=168
 logs=$(mktemp -d) || exit 2
 trap 'rm -rf "$logs"' EXIT
 bad=0

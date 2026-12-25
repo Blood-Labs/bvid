@@ -13,6 +13,149 @@ test "a video plays in a child window that moves" {
     }
 }
 
+test "resize changes the X window size" {
+    provide { std.sys.Host, XSys } {
+        if std.sys.Env.var("BVID_TEST_X11") is .Some(_) {
+            let sizes = try { resized()? } catch { NoDisplay { .. } => (-1i32, -1i32, -1i32, -1i32) }
+            assert sizes.0 == 320
+            assert sizes.1 == 180
+            assert sizes.2 == 200
+            assert sizes.3 == 100
+        } else {
+            assert std.sys.Env.var("BVID_TEST_X11") is .None
+        }
+    }
+}
+
+test "resize keeps an odd width and height exactly" {
+    provide { std.sys.Host, XSys } {
+        if std.sys.Env.var("BVID_TEST_X11") is .Some(_) {
+            let sizes = try { odd_resized()? } catch { NoDisplay { .. } => (-1i32, -1i32, -1i32, -1i32) }
+            assert sizes.0 == 320
+            assert sizes.1 == 180
+            assert sizes.2 == 201
+            assert sizes.3 == 99
+        } else {
+            assert std.sys.Env.var("BVID_TEST_X11") is .None
+        }
+    }
+}
+
+test "hide unmaps the X window" {
+    provide { std.sys.Host, XSys } {
+        if std.sys.Env.var("BVID_TEST_X11") is .Some(_) {
+            let states = try { hidden()? } catch { NoDisplay { .. } => (-1i32, -1i32) }
+            assert states.0 == 2
+            assert states.1 == 0
+        } else {
+            assert std.sys.Env.var("BVID_TEST_X11") is .None
+        }
+    }
+}
+
+test "hide twice is still unmapped" {
+    provide { std.sys.Host, XSys } {
+        if std.sys.Env.var("BVID_TEST_X11") is .Some(_) {
+            let states = try { hidden_twice()? } catch { NoDisplay { .. } => (-1i32, -1i32) }
+            assert states.0 == 2
+            assert states.1 == 0
+        } else {
+            assert std.sys.Env.var("BVID_TEST_X11") is .None
+        }
+    }
+}
+
+test "show maps a hidden X window again" {
+    provide { std.sys.Host, XSys } {
+        if std.sys.Env.var("BVID_TEST_X11") is .Some(_) {
+            let states = try { hidden_then_shown()? } catch { NoDisplay { .. } => (-1i32, -1i32, -1i32) }
+            assert states.0 == 2
+            assert states.1 == 0
+            assert states.2 == 2
+        } else {
+            assert std.sys.Env.var("BVID_TEST_X11") is .None
+        }
+    }
+}
+
+test "window attributes match the Xlib layout" {
+    assert std.mem.size_of<WindowAttrs>() == 136
+}
+
+/// `win`'s width, height and map state; `-1` when the query itself failed.
+fn measured(s: Screen, win: u64) -> (i32, i32, i32) needs { XSys } {
+    if window_state(s, win) is .Some(m) { (m.0, m.1, m.2) } else { (-1i32, -1i32, -1i32) }
+}
+
+/// A 320x180 child, then its size after `Screen.resize` asks for 200x100.
+fn resized() -> (i32, i32, i32, i32) needs { XSys } fails { NoDisplay } {
+    let s = Screen.open()?
+    let top = s.cover(0, 0, 320, 180, false)
+    let box = s.child(top, 0, 0, 320, 180)
+    let before = measured(s, box)
+    s.resize(box, 200, 100)
+    s.flush()
+    let after = measured(s, box)
+    s.close()
+    (before.0, before.1, after.0, after.1)
+}
+
+/// The same, with 201x99 so no rounding can hide a wrong call.
+fn odd_resized() -> (i32, i32, i32, i32) needs { XSys } fails { NoDisplay } {
+    let s = Screen.open()?
+    let top = s.cover(0, 0, 320, 180, false)
+    let box = s.child(top, 0, 0, 320, 180)
+    let before = measured(s, box)
+    s.resize(box, 201, 99)
+    s.flush()
+    let after = measured(s, box)
+    s.close()
+    (before.0, before.1, after.0, after.1)
+}
+
+/// The map state before and after one `Screen.hide` call.
+fn hidden() -> (i32, i32) needs { XSys } fails { NoDisplay } {
+    let s = Screen.open()?
+    let top = s.cover(0, 0, 320, 180, false)
+    let box = s.child(top, 0, 0, 320, 180)
+    let before = measured(s, box)
+    s.hide(box)
+    s.flush()
+    let after = measured(s, box)
+    s.close()
+    (before.2, after.2)
+}
+
+/// Hiding an already hidden window stays a no-op in X.
+fn hidden_twice() -> (i32, i32) needs { XSys } fails { NoDisplay } {
+    let s = Screen.open()?
+    let top = s.cover(0, 0, 320, 180, false)
+    let box = s.child(top, 0, 0, 320, 180)
+    let before = measured(s, box)
+    s.hide(box)
+    s.hide(box)
+    s.flush()
+    let after = measured(s, box)
+    s.close()
+    (before.2, after.2)
+}
+
+/// The map state before hiding, after hiding and after showing the same window again.
+fn hidden_then_shown() -> (i32, i32, i32) needs { XSys } fails { NoDisplay } {
+    let s = Screen.open()?
+    let top = s.cover(0, 0, 320, 180, false)
+    let box = s.child(top, 0, 0, 320, 180)
+    let before = measured(s, box)
+    s.hide(box)
+    s.flush()
+    let hidden_at = measured(s, box)
+    s.show(box)
+    s.flush()
+    let shown_at = measured(s, box)
+    s.close()
+    (before.2, hidden_at.2, shown_at.2)
+}
+
 fn play_in_child() -> str needs { MpvSys, XSys, std.Unsafe, std.sys.Clock } fails { NoDisplay, MpvError, std.Malformed } {
     let s = Screen.open()?
     let top = s.cover(0, 0, 640, 360, false)

@@ -44,6 +44,38 @@ test "a missing file ends as failed" {
     }
 }
 
+/// Plays one file to its end, and reports whether `Restart` came before `Ended`.
+fn restarted_before_end(p: Player, file: str) -> (bool, Event) needs { MpvSys, std.Unsafe, std.sys.Clock } fails { MpvError, std.Malformed } {
+    p.command(["loadfile", file.clone()])?
+    let seen = false
+    for _ in 0..1000 {
+        let e = p.next_event()
+        if e is .Ended { .. } { return (seen, e) }
+        if e is .Restart { seen = true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    (seen, .None)
+}
+
+test "a playing file reports restart before it ends" {
+    provide { std.sys.Host, MpvSys, std.Unsafe } {
+        let p = Player.open(QUIET)?
+        let (seen, e) = restarted_before_end(p, "fixtures/wide8.mp4")?
+        p.close()
+        assert e == .Ended { reason: .Eof }
+        assert seen == true
+    }
+}
+
+test "event ids with no data map to their event" {
+    assert event_without_data(0) == .Some(.None)
+    assert event_without_data(1) == .Some(.Shutdown)
+    assert event_without_data(8) == .Some(.Loaded)
+    assert event_without_data(21) == .Some(.Restart)
+    assert event_without_data(2) == .None
+    assert event_without_data(99) == .None
+}
+
 test "end reasons map from mpv codes" {
     assert end_reason(0) == .Eof
     assert end_reason(1) == .Unknown

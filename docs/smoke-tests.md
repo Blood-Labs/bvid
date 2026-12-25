@@ -6,7 +6,7 @@ Build bvid using the [README](../README.md), then generate four small clips and 
 
 **Action** — Run `scripts/gauntlet`.
 
-**Expected** — `gauntlet: 6/6 green` in about 20 s: build, type check, zero-warning lint, 162 tests (floor 160), the play smoke checks and the exit-path smoke checks. It unsets `DISPLAY` and `BVID_VO`, so no step reaches a real screen, and it exits 0 only when every step passes.
+**Expected** — `gauntlet: 6/6 green` in about 20 s: build, type check, zero-warning lint, 170 tests (floor 168), the play smoke checks and the exit-path smoke checks. It unsets `DISPLAY` and `BVID_VO`, so no step reaches a real screen, and it exits 0 only when every step passes.
 
 ## Workspace
 
