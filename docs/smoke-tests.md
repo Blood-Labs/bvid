@@ -24,7 +24,7 @@ Build bvid using the [README](../README.md), then generate four small clips and 
 
 **Action** — With Kevin's explicit approval, run `scripts/diagnose-quit --fullscreen -- <private clip>` on the real screen. It runs bvid once with a throwaway `MPV_HOME` (a log file only, no personal config or scripts) and prints the exit code, the `bvid: exit N:` reason and the log line count. Add `--keep` to keep the log. `BVID_VO` makes bvid disable its config, so expect `logLines=0` in virtual runs and a populated log only on the real run.
 
-**Expected** — `exit=0` and `reason=bvid: exit 0: normal` for a complete run; 4, 5 or 6 name an early stop. Keep the clip name and the log private; never paste either.
+**Expected** — `exit=0` and `reason=bvid: exit 0: normal` for a complete run; 4, 5 or 6 name an early stop. `exit=-11` with an empty `reason` is the known Vulkan out-of-memory crash ([postmortem](postmortem/2026-12-25-bvid-fullscreen-vram-crash.md)); the kept log ends in `VK_ERROR_OUT_OF_DEVICE_MEMORY`. Keep the clip name and the log private; never paste either.
 
 ## Exit paths (virtual display)
 

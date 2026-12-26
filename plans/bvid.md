@@ -359,11 +359,33 @@ Adopt **zero-copy** first: it names the exact fault in both of today's players.
 
 The app builds as `bvid`. File playback and `copies` work. The saver, wallpaper, GUI and desktop integration are pending. Earlier measurements below came from the original checkout.
 
-**Next step** — One approved real-screen run now records the process exit code, the reason line and mpv's own log privately (`BVID_EXIT_REASON=1`). Codes 4, 5 and 6 are already forced end to end on a virtual display (`scripts/smoke-exits`), so the real run only has to name which code a fullscreen quit produces. Disable personal mpv scripts. Keep real clip names, paths and frames out of Git and worker prompts. A nonzero code names the stop cause; the renderer is not changed before that. Check the 1% drop and 500 ms startup targets separately. Prior window appearance took 0.8–3.7 s.
+**Next step** — The first approved real-screen diagnostic ran four fullscreen sessions on one 4K10-bit 59.95 fps clip: three exited 0 with `bvid: exit 0: normal`; the fourth died with exit -11 (SIGSEGV) and no reason line after `VK_ERROR_OUT_OF_DEVICE_MEMORY` in libplacebo ([postmortem](../docs/postmortem/2026-12-25-bvid-fullscreen-vram-crash.md)). DC3 therefore has a named candidate: Vulkan VRAM exhaustion on a machine already holding 6137 of 8192 MiB. The renderer stays frozen until Kevin chooses a fallback or a named failure. Codes 4, 5 and 6 remain forced end to end on a virtual display (`scripts/smoke-exits`). Keep real clip names, paths, frames and logs out of Git and worker prompts. Check the 1% drop and 500 ms startup targets separately. Prior window appearance took 0.8–3.7 s.
 
 - [x] `measure`, `bootstrap`
 - [x] `native` bindings for libmpv, locking and X11 windows. Six-player measurements are below.
 - [ ] Meet the fullscreen and six-player performance targets consistently.
+
+### Fullscreen quit is Vulkan VRAM exhaustion (2026-12-25, 20:55)
+
+The first real-screen diagnostic (M1) ran four fullscreen sessions on one 3840x2160 10-bit
+59.95 fps clip with a throwaway `MPV_HOME`:
+
+| Run | Exit | Reason line | Log lines |
+|---|---|---|---|
+| 1 | 0 | `bvid: exit 0: normal` | 2077 |
+| 2 | 0 | `bvid: exit 0: normal` | 1940 |
+| 3 | 0 | `bvid: exit 0: normal` | 1940 |
+| 4 | -11 | none (SIGSEGV) | 870 |
+
+Run 4 ends in `Allocation of size 63M failed: VK_ERROR_OUT_OF_DEVICE_MEMORY`, then
+`cuda_ext_vk_init failed`, with a libplacebo/libmpv backtrace through `pl_queue_update`. The GPU
+held 6137 of 8192 MiB at check time. bvid never regains control, so no exit reason is printed.
+Full write-up: [postmortem](../docs/postmortem/2026-12-25-bvid-fullscreen-vram-crash.md).
+
+- [x] Real-screen diagnostic run (M1) — cause candidate named.
+- [ ] Decide the mitigations: OpenGL fallback on Vulkan OOM, a pre-flight VRAM check with a named
+      exit code, or report only. Renderer changed only after that decision.
+- [ ] Reproduce with the machine idle to confirm free VRAM is the variable.
 
 ### Bondly embed passed; Screen API and restart event added (2026-12-25)
 
