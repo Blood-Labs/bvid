@@ -68,11 +68,11 @@ The same reproducer ran once more on the real screen after the check showed
 - Log ends in `EOF code: 1`, `Run command: quit, code="0"`, `vo/gpu-next/x11 uninit`.
 - Zero `VK_ERROR_OUT_OF_DEVICE_MEMORY` lines.
 
-So low free VRAM by itself does not explain the crash: one SIGSEGV in five runs,
-with the crash run holding *more* free memory than the clean run. Transient
-allocation pressure, driver heap fragmentation or another process grabbing VRAM
-at the wrong moment remain possible. The missing measurement is GPU memory
-sampled *during* the run, not after it.
+So the simple "free VRAM below a floor" model is **not supported**: the crash
+run's post-crash reading showed *more* free memory than the clean run's
+post-run reading. Both figures were taken around the run, not during it, so the
+decisive measurement is GPU memory sampled *while* bvid plays, plus the state
+immediately before `Player.open`.
 
 ## Next steps (in order, each needs a decision where it changes behaviour)
 
