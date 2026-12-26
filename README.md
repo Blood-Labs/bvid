@@ -2,6 +2,11 @@
 
 **A native Linux video player that keeps 4K60 on the graphics card, then gives you the controls in your terminal.**
 
+![bvid playing a fixture on a virtual display: playback controls in xterm, the picture in bvid's own mpv window](assets/bvid-terminal-and-window.png)
+
+*Captured on a virtual X display, so the decoder line reads `processor decoding`; on the real screen
+bvid requests Vulkan output and NVDEC. The clip is a generated FFmpeg fixture, not personal media.*
+
 bvid is a video player written in Blood, a compiled systems language, on top of libmpv. It opened its own
 GPU window, decodes with NVIDIA's hardware decoder and draws with Vulkan, so 4K60 camera footage
 plays without dropping frames. Your terminal shows the title, play state, seek bar, volume, speed,
@@ -16,11 +21,6 @@ then copied every frame back through normal memory to draw it. bvid removes both
 
 Worth a look if you care about native Linux tooling, hand-written language bindings, performance
 work backed by numbers, or test discipline that names every way a process can stop.
-
-![bvid playing a fixture on a virtual display: playback controls in xterm, the picture in bvid's own mpv window](assets/bvid-terminal-and-window.png)
-
-*Captured on a virtual X display, so the decoder line reads `processor decoding`; on the real screen
-bvid requests Vulkan output and NVDEC. The clip is a generated FFmpeg fixture, not personal media.*
 
 ## Tech Stack And Why Chosen
 
@@ -80,10 +80,14 @@ Linux with Clang, LLD 19 or newer, `libmpv.so.2`, X11 and Xfixes development lib
 ```fish
 set -gx PATH "$HOME/.blood/bin" $PATH
 set -gx BLOOD_CC "$PWD/scripts/cc"
+set -gx BLOOD_TOOLCHAIN 0.0.22
 blood pkg fetch --frozen
 blood build bvid.main -o bvid
 ./bvid --version
 ```
+
+The workspace pins Blood 0.0.22. A newer Blood install refuses that pin unless
+`BLOOD_TOOLCHAIN=0.0.22` is set, which the lines above do; remove that line only after raising the pin.
 
 ## Day-to-day use
 
@@ -109,8 +113,9 @@ scripts/gauntlet
 ```
 
 Runs build, type check, zero-warning lint, the workspace tests (170, floor 168), the play smoke
-suite (11 checks) and the exit-path suite (4 checks) — `gauntlet: 6/6 green` in about 20 seconds.
-It unsets `DISPLAY`, `WAYLAND_DISPLAY` and `BVID_VO`, so no step can reach a real screen.
+suite (11 checks) and the exit-path suite (4 checks) — `gauntlet: 6/6 green` in about 25 seconds.
+It unsets `DISPLAY`, `WAYLAND_DISPLAY` and `BVID_VO`, so no step can reach a real screen. It also
+inherits `BLOOD_TOOLCHAIN=0.0.22` from the build step; without it a newer Blood refuses the pin.
 
 The [manual checks](docs/smoke-tests.md) list each step and its expected output. The player tests
 cover a path with a space, a quote and `#`, a missing file, multi-file quit, terminal restoration
