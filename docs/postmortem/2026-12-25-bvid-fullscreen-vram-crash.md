@@ -59,6 +59,21 @@ Open. DC3 cause is now a named candidate (Vulkan VRAM exhaustion) rather than an
 unknown quit. No renderer change is made yet: the plan froze the renderer until a
 cause was named, and this run names one.
 
+## Attempt 2 — clean, and the free-VRAM theory weakened (2026-12-25, 22:26)
+
+The same reproducer ran once more on the real screen after the check showed
+**6769 of 8192 MiB used** (1423 MiB free — less free memory than at the crash):
+
+- `exit=0`, `bvid: exit 0: normal`, 1939 log lines.
+- Log ends in `EOF code: 1`, `Run command: quit, code="0"`, `vo/gpu-next/x11 uninit`.
+- Zero `VK_ERROR_OUT_OF_DEVICE_MEMORY` lines.
+
+So low free VRAM by itself does not explain the crash: one SIGSEGV in five runs,
+with the crash run holding *more* free memory than the clean run. Transient
+allocation pressure, driver heap fragmentation or another process grabbing VRAM
+at the wrong moment remain possible. The missing measurement is GPU memory
+sampled *during* the run, not after it.
+
 ## Next steps (in order, each needs a decision where it changes behaviour)
 
 1. Reproduce with the machine idle and confirm the GPU figure at crash time
