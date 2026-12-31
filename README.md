@@ -2,6 +2,8 @@
 
 **A native Linux video player that keeps 4K60 on the graphics card, then gives you the controls in your terminal.**
 
+[Day-to-day use](#day-to-day-use) · [Build](#build-from-source) · [Verify](#verify) · [Plan](plans/bvid.md) · [Manual checks](docs/smoke-tests.md)
+
 ![bvid playing a fixture on a virtual display: playback controls in xterm, the picture in bvid's own mpv window](assets/bvid-terminal-and-window.png)
 
 *Captured on a virtual X display, so the decoder line reads `processor decoding`; on the real screen
@@ -26,7 +28,7 @@ work backed by numbers, or test discipline that names every way a process can st
 
 | Layer | Where it lives | Why this choice |
 |---|---|---|
-| **Blood 0.0.22** | `workspace.blood`, `app/`, `core/`, `native/` | Typed, compiled, no runtime and no garbage collector. Small native binaries and a package format where every dependency is pinned in `package.lock`. |
+| **Blood 0.0.25** | `workspace.blood`, `app/`, `core/`, `native/` | Typed, compiled, no runtime and no garbage collector. Small native binaries and a package format where every dependency is pinned in `package.lock`. |
 | **libmpv** through hand-written bindings | `native/player.blood` | mpv already solves containers, subtitles and audio tracks. Binding only the events and properties bvid uses keeps the player small and puts bvid in charge of the window and the exit path. |
 | **Vulkan (`gpu-next`) + NVDEC** | `app/play.blood` | Measured on this machine: the default OpenGL output stalled up to 72 ms per frame at 4K60, Vulkan stayed under 3 ms. `hwdec=nvdec` keeps decoded frames in graphics memory instead of RAM. |
 | **X11 / Xlib + Xfixes** | `native/screen.blood` | bvid creates and moves its own windows, one per screen, without a toolkit. Xlib ends the process on an error from *any* window, so the bindings only touch windows bvid made. |
@@ -80,14 +82,14 @@ Linux with Clang, LLD 19 or newer, `libmpv.so.2`, X11 and Xfixes development lib
 ```fish
 set -gx PATH "$HOME/.blood/bin" $PATH
 set -gx BLOOD_CC "$PWD/scripts/cc"
-set -gx BLOOD_TOOLCHAIN 0.0.22
+set -gx BLOOD_TOOLCHAIN 0.0.25
 blood pkg fetch --frozen
 blood build bvid.main -o bvid
 ./bvid --version
 ```
 
-The workspace pins Blood 0.0.22. A newer Blood install refuses that pin unless
-`BLOOD_TOOLCHAIN=0.0.22` is set, which the lines above do; remove that line only after raising the pin.
+The workspace pins Blood 0.0.25. A newer Blood install refuses that pin unless
+`BLOOD_TOOLCHAIN=0.0.25` is set, which the lines above do; remove that line only after raising the pin.
 
 ## Day-to-day use
 
@@ -101,10 +103,18 @@ scripts/fixtures
 playback loads your mpv settings and requests Vulkan plus NVDEC. `BVID_VO=null` (or any output
 name) replaces the output for a run that needs no graphics card and ignores personal config.
 
-Flags for the player: `--kitty` (picture inside the terminal), `--fullscreen`, `--gui` (not built
-yet), `--plain` (messages without symbols), `--help`, `--version`, and `--` to stop flag parsing so
-every later word is a file. For `copies`: `--dry-run` prints what would be made, `--limit N` caps
-the number of clips, and `--plain` drops symbols. Neither command has other options.
+| Flag | Effect |
+|---|---|
+| `--kitty` | Draw a smaller picture inside the terminal instead of a window |
+| `--fullscreen` | Start in fullscreen |
+| `--gui` | Parsed and refused with exit 3; not built yet |
+| `--plain` | Messages without symbols |
+| `--` | Stop flag parsing, so every later word is a file |
+| `--help`, `--version` | Print usage or the version |
+| `copies --dry-run` | Print what would be made, change nothing |
+| `copies --limit N` | Cap the number of clips |
+
+Neither command has other options.
 
 ## Verify
 
@@ -115,7 +125,7 @@ scripts/gauntlet
 Runs build, type check, zero-warning lint, the workspace tests (170, floor 168), the play smoke
 suite (11 checks) and the exit-path suite (4 checks) — `gauntlet: 6/6 green` in about 25 seconds.
 It unsets `DISPLAY`, `WAYLAND_DISPLAY` and `BVID_VO`, so no step can reach a real screen. It also
-inherits `BLOOD_TOOLCHAIN=0.0.22` from the build step; without it a newer Blood refuses the pin.
+inherits `BLOOD_TOOLCHAIN=0.0.25` from the build step; without it a newer Blood refuses the pin.
 
 The [manual checks](docs/smoke-tests.md) list each step and its expected output. The player tests
 cover a path with a space, a quote and `#`, a missing file, multi-file quit, terminal restoration
